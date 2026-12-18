@@ -45,7 +45,7 @@ export default function DashboardPage() {
         <StatCard
           title="Monthly Revenue"
           value={`₹${Number(kpis.monthlyRevenue || 0).toLocaleString('en-IN')}`}
-          subtitle={`₹${Number(kpis.totalRevenue || 0).toLocaleString('en-IN')} lifetime • ${kpis.pendingInvoices ?? 0} pending`}
+          subtitle={`₹${Number(kpis.totalRevenue || 0).toLocaleString('en-IN')} lifetime • ₹${Number(kpis.pendingAmount || 0).toLocaleString('en-IN')} pending${kpis.pendingBalanceCount ? ` (${kpis.pendingBalanceCount} member${kpis.pendingBalanceCount === 1 ? '' : 's'})` : ''}`}
           icon={DollarSign}
           accent="emerald"
         />
