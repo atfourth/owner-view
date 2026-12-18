@@ -1,6 +1,7 @@
 import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { BrandLoader } from './Brand';
 
 export default function ProtectedRoute({ children, roles }) {
   const { user, loading } = useAuth();
@@ -8,8 +9,8 @@ export default function ProtectedRoute({ children, roles }) {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-400">
-        Loading workspace...
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <BrandLoader label="Loading your workspace…" />
       </div>
     );
   }
