@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, Search, RefreshCw, CalendarCheck, Receipt } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Plus, Search, RefreshCw, CalendarCheck, Receipt, IndianRupee, Snowflake, Play } from 'lucide-react';
 import { api } from '../api/client';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
@@ -29,6 +29,13 @@ export default function MembersPage() {
   });
   const [renewForm, setRenewForm] = useState({ plan_id: '', amount_paid: '', payment_method: 'cash' });
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  // Record-payment modal (collect outstanding balance without renewing)
+  const [collectMember, setCollectMember] = useState(null);
+  const [collectForm, setCollectForm] = useState({ amount: '', payment_method: 'cash', payment_date: '', reference: '' });
+  const [collectError, setCollectError] = useState('');
+  const [collecting, setCollecting] = useState(false);
+  const collectGuard = useRef(false);
 
   async function loadData() {
     setLoading(true);
@@ -95,6 +102,73 @@ export default function MembersPage() {
   async function showPayments(member){setPaymentMember(member);try{const r=await api.getMemberPayments(member.id);setPaymentRows(r.payments||[]);}catch(e){setError(e.message);}}
   async function showAttendance(member){setAttendanceMember(member);try{const r=await api.getMemberAttendance(member.id);setAttendanceRows(r.attendance||[]);}catch(e){setError(e.message);}}
 
+  function todayLocal() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function openCollect(member) {
+    setCollectError('');
+    setCollectMember(member);
+    setCollectForm({
+      amount: String(Number(member.pending_amount || 0)),
+      payment_method: 'cash',
+      payment_date: todayLocal(),
+      reference: '',
+    });
+  }
+
+  async function handleCollectSubmit(e) {
+    e.preventDefault();
+    if (!collectMember || collectGuard.current) return;
+    const outstanding = Number(collectMember.pending_amount || 0);
+    const amount = Math.round(Number(collectForm.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setCollectError('Enter an amount greater than ₹0.');
+      return;
+    }
+    if (amount > outstanding) {
+      setCollectError(`Amount cannot exceed the outstanding balance of ₹${outstanding.toLocaleString('en-IN')}.`);
+      return;
+    }
+    if (collectForm.payment_date && collectForm.payment_date > todayLocal()) {
+      setCollectError('Payment date cannot be in the future.');
+      return;
+    }
+    collectGuard.current = true;
+    setCollecting(true);
+    setCollectError('');
+    try {
+      const result = await api.createPayment({
+        member_id: collectMember.id,
+        amount,
+        payment_method: collectForm.payment_method,
+        status: 'paid',
+        payment_date: collectForm.payment_date || undefined,
+        reference: collectForm.reference.trim() || undefined,
+        description: 'Membership balance payment',
+      });
+      const remaining = Number(result.pending_amount ?? Math.max(outstanding - amount, 0));
+      setNotice(
+        remaining > 0
+          ? `Payment recorded for ${collectMember.full_name}. ₹${remaining.toLocaleString('en-IN')} still outstanding.`
+          : `Payment recorded for ${collectMember.full_name}. Membership fully paid.`
+      );
+      setCollectMember(null);
+      await loadData();
+      // Keep an open payment-history modal in sync with the new receipt.
+      if (paymentMember && paymentMember.id === collectMember.id) {
+        const r = await api.getMemberPayments(collectMember.id);
+        setPaymentRows(r.payments || []);
+      }
+    } catch (err) {
+      setCollectError(err.message);
+    } finally {
+      collectGuard.current = false;
+      setCollecting(false);
+    }
+  }
+
   async function handleStatusToggle(member, nextStatus) {
     try {
       await api.updateMember(member.id, { status: nextStatus });
@@ -137,10 +211,12 @@ export default function MembersPage() {
         </button>
       </div>
 
+      {notice && <p className="rounded-lg bg-emerald-50 text-emerald-800 p-3 text-sm">{notice}</p>}
+
       {/* Filters */}
       <div className="card p-4 flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             placeholder="Search by name, email, or member code (e.g. MEM-1001)..."
@@ -194,37 +270,54 @@ export default function MembersPage() {
                   <td className="px-5 py-4">
                     <StatusBadge status={m.status} />
                   </td>
-                  <td className="px-5 py-4 text-right space-x-2">
-                    <button onClick={()=>showPayments(m)} className="btn-secondary py-1.5 px-3 text-xs"><Receipt className="w-3.5 h-3.5"/>Payments</button>
-                    <button onClick={()=>showAttendance(m)} className="btn-secondary py-1.5 px-3 text-xs"><CalendarCheck className="w-3.5 h-3.5"/>Attendance</button>
-                    <button
-                      onClick={() => {
-                        setRenewMember(m);
-                        setRenewForm({ plan_id: m.plan_id || plans[0]?.id || '', amount_paid: '', payment_method: 'cash' });
-                      }}
-                      className="btn-secondary py-1.5 px-3 text-xs"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Assign / Renew
-                    </button>
-                    {m.status === 'active' ? (
-                      <button
-                        onClick={() => handleStatusToggle(m, 'frozen')}
-                        className="btn-secondary py-1.5 px-3 text-xs text-sky-300"
-                      >
-                        Freeze
+                  <td className="px-5 py-4">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {Number(m.pending_amount || 0) > 0 && (
+                        <button onClick={() => openCollect(m)} className="btn-action btn-action-primary">
+                          <IndianRupee className="w-3.5 h-3.5" />
+                          Record Payment
+                        </button>
+                      )}
+                      <button onClick={() => showPayments(m)} className="btn-action btn-action-neutral">
+                        <Receipt className="w-3.5 h-3.5" />
+                        Payments
                       </button>
-                    ) : (
-                      <button
-                        onClick={() => handleStatusToggle(m, 'active')}
-                        className="btn-secondary py-1.5 px-3 text-xs text-emerald-300"
-                      >
-                        Activate
+                      <button onClick={() => showAttendance(m)} className="btn-action btn-action-neutral">
+                        <CalendarCheck className="w-3.5 h-3.5" />
+                        Attendance
                       </button>
-                    )}
+                      <button
+                        onClick={() => {
+                          setRenewMember(m);
+                          setRenewForm({ plan_id: m.plan_id || plans[0]?.id || '', amount_paid: '', payment_method: 'cash' });
+                        }}
+                        className="btn-action btn-action-neutral"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Assign / Renew
+                      </button>
+                      {m.status === 'active' ? (
+                        <button onClick={() => handleStatusToggle(m, 'frozen')} className="btn-action btn-action-subtle">
+                          <Snowflake className="w-3.5 h-3.5" />
+                          Freeze
+                        </button>
+                      ) : (
+                        <button onClick={() => handleStatusToggle(m, 'active')} className="btn-action btn-action-subtle">
+                          <Play className="w-3.5 h-3.5" />
+                          Activate
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
+              {loading && members.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-5 py-8 text-center text-slate-500">
+                    Loading members…
+                  </td>
+                </tr>
+              )}
               {!loading && members.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-5 py-8 text-center text-slate-500">
@@ -241,7 +334,141 @@ export default function MembersPage() {
         <div className="space-y-2 max-h-96 overflow-y-auto">{attendanceRows.length?attendanceRows.map(row=><div key={row.id} className="flex items-center justify-between border-b py-3 text-sm"><div><p className="font-medium">{new Date(row.check_in_time).toLocaleDateString()}</p><p className="text-xs text-slate-500">{row.check_in_method?.replace('_',' ')}</p></div><div className="text-right"><p>In: {new Date(row.check_in_time).toLocaleTimeString()}</p><p className="text-xs text-slate-500">Out: {row.check_out_time?new Date(row.check_out_time).toLocaleTimeString():'Still in gym'}</p></div></div>):<p className="py-8 text-center text-sm text-slate-500">No attendance recorded for this member yet.</p>}</div>
       </Modal>
 
-      <Modal isOpen={!!paymentMember} onClose={()=>setPaymentMember(null)} title={`Payment history — ${paymentMember?.full_name||''}`}><div className="max-h-96 space-y-2 overflow-y-auto">{paymentRows.length?paymentRows.map(row=><div key={row.id} className="flex items-center justify-between border-b py-3 text-sm"><div><p className="font-medium">{row.description||row.invoice_number}</p><p className="text-xs text-slate-500">{row.invoice_number} · {row.paid_at?new Date(row.paid_at).toLocaleDateString():'Unpaid'}</p></div><div className="text-right"><p className="font-semibold">₹{Number(row.total_amount).toLocaleString('en-IN')}</p><StatusBadge status={row.status}/></div></div>):<p className="py-8 text-center text-sm text-slate-500">No payment history recorded.</p>}</div></Modal>
+      <Modal isOpen={!!paymentMember} onClose={() => setPaymentMember(null)} title={`Payment history — ${paymentMember?.full_name || ''}`}>
+        {paymentMember && (
+          <div className="mb-3 grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-3 text-center">
+            <div>
+              <p className="text-xs text-slate-500">Total amount</p>
+              <p className="font-semibold">₹{(Number(paymentMember.total_paid || 0) + Number(paymentMember.pending_amount || 0)).toLocaleString('en-IN')}</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Collected</p>
+              <p className="font-semibold text-emerald-700">₹{Number(paymentMember.total_paid || 0).toLocaleString('en-IN')}</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Outstanding</p>
+              <p className="font-semibold text-amber-700">₹{Number(paymentMember.pending_amount || 0).toLocaleString('en-IN')}</p>
+            </div>
+          </div>
+        )}
+        <div className="max-h-96 space-y-2 overflow-y-auto">
+          {(() => {
+            // History shows money actually received. Pending/balance rows
+            // are dues, not collections, so they stay in the summary above.
+            const receipts = paymentRows.filter((row) => row.entry_type === 'payment' && row.status === 'paid');
+            if (!receipts.length) {
+              return <p className="py-8 text-center text-sm text-slate-500">No payments received yet.</p>;
+            }
+            return receipts.map((row) => (
+              <div key={row.id} className="flex items-center justify-between border-b py-3 text-sm">
+                <div>
+                  <p className="font-medium">{row.description || row.invoice_number}</p>
+                  <p className="text-xs text-slate-500">
+                    {row.invoice_number} · {row.paid_at ? new Date(row.paid_at).toLocaleDateString() : '—'} · {(row.payment_method || '').replace('_', ' ')}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="font-semibold">₹{Number(row.total_amount).toLocaleString('en-IN')}</p>
+                  <StatusBadge status={row.status} />
+                </div>
+              </div>
+            ));
+          })()}
+        </div>
+      </Modal>
+
+      {/* Record Payment Modal — collect outstanding balance, no renewal */}
+      <Modal
+        isOpen={Boolean(collectMember)}
+        onClose={() => { if (!collecting) setCollectMember(null); }}
+        title={`Record Payment — ${collectMember?.full_name || ''}`}
+      >
+        {collectMember && (
+          <form onSubmit={handleCollectSubmit} className="space-y-4">
+            <div className="rounded-lg bg-slate-50 p-3 text-sm">
+              <p className="font-medium">
+                {collectMember.plan_name || 'Membership'}
+                {collectMember.end_date ? ` · expires ${new Date(collectMember.end_date).toLocaleDateString()}` : ''}
+              </p>
+              <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                <div>
+                  <p className="text-xs text-slate-500">Total amount</p>
+                  <p className="font-semibold">₹{(Number(collectMember.total_paid || 0) + Number(collectMember.pending_amount || 0)).toLocaleString('en-IN')}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Already paid</p>
+                  <p className="font-semibold text-emerald-700">₹{Number(collectMember.total_paid || 0).toLocaleString('en-IN')}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Outstanding</p>
+                  <p className="font-semibold text-amber-700">₹{Number(collectMember.pending_amount || 0).toLocaleString('en-IN')}</p>
+                </div>
+              </div>
+            </div>
+            {collectError && <p className="rounded-lg bg-rose-50 text-rose-700 p-3 text-sm">{collectError}</p>}
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">Amount received now (₹)</label>
+              <input
+                type="number"
+                min="0.01"
+                max={Number(collectMember.pending_amount || 0)}
+                step="0.01"
+                required
+                className="input-field"
+                value={collectForm.amount}
+                onChange={(e) => setCollectForm({ ...collectForm, amount: e.target.value })}
+              />
+              <p className="text-xs text-slate-400 mt-1">
+                Full outstanding amount is pre-filled. Enter a smaller amount for a partial payment.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Payment method</label>
+                <select
+                  className="input-field"
+                  value={collectForm.payment_method}
+                  onChange={(e) => setCollectForm({ ...collectForm, payment_method: e.target.value })}
+                >
+                  <option value="cash">Cash</option>
+                  <option value="upi">UPI</option>
+                  <option value="bank_transfer">Bank Transfer</option>
+                  <option value="card">Card</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Payment date</label>
+                <input
+                  type="date"
+                  max={todayLocal()}
+                  className="input-field"
+                  value={collectForm.payment_date}
+                  onChange={(e) => setCollectForm({ ...collectForm, payment_date: e.target.value })}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">Reference / transaction ID (optional)</label>
+              <input
+                type="text"
+                maxLength={80}
+                className="input-field"
+                placeholder="e.g. UPI ref 1234567890"
+                value={collectForm.reference}
+                onChange={(e) => setCollectForm({ ...collectForm, reference: e.target.value })}
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" disabled={collecting} onClick={() => setCollectMember(null)} className="btn-secondary">
+                Cancel
+              </button>
+              <button type="submit" disabled={collecting} className="btn-primary">
+                {collecting ? 'Recording…' : 'Record Payment'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       {/* Add Member Modal */}
       <Modal isOpen={isAddOpen} onClose={() => setIsAddOpen(false)} title="Register New Gym Member">
