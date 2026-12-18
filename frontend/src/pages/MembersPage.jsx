@@ -189,7 +189,7 @@ export default function MembersPage() {
                   <td className="px-5 py-4 text-slate-400">
                     {m.end_date ? new Date(m.end_date).toLocaleDateString() : '—'}
                   </td>
-                  <td className="px-5 py-4 whitespace-nowrap"><p className="font-semibold text-emerald-700">₹{Number(m.total_paid||0).toLocaleString('en-IN')}</p>{Number(m.pending_amount||0)>0&&<p className="text-xs text-amber-700">₹{Number(m.pending_amount).toLocaleString('en-IN')} due</p>}</td>
+                  <td className="px-5 py-4 whitespace-nowrap"><p className="font-semibold text-emerald-700">₹{Number(m.total_paid||0).toLocaleString('en-IN')}</p>{Number(m.pending_amount||0)>0&&<p className="text-xs text-amber-700" title="Total due across all memberships, including old balances">₹{Number(m.pending_amount).toLocaleString('en-IN')} total due</p>}</td>
                   <td className="px-5 py-4"><button className="text-xs font-medium text-emerald-700" onClick={()=>toggleWhatsapp(m)}>{m.whatsapp_opt_in?'Opted in · Turn off':'Not opted in · Turn on'}</button></td>
                   <td className="px-5 py-4">
                     <StatusBadge status={m.status} />
