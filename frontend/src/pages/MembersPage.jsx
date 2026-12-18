@@ -240,49 +240,58 @@ export default function MembersPage() {
       {/* Members Table */}
       <div className="card overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
+          <table className="w-full min-w-[959px] table-fixed text-left text-sm">
+            <colgroup>
+              <col className="w-[190px]" />
+              <col className="w-[105px]" />
+              <col className="w-[105px]" />
+              <col className="w-[95px]" />
+              <col className="w-[105px]" />
+              <col className="w-[95px]" />
+              <col className="w-[264px]" />
+            </colgroup>
             <thead className="bg-slate-900 border-b border-slate-800 text-xs uppercase text-slate-400">
               <tr>
-                <th className="px-5 py-3.5">Member</th>
-                <th className="px-5 py-3.5">Active Plan</th>
-                <th className="px-5 py-3.5">Expiry Date</th>
-                <th className="px-5 py-3.5">Paid / Due</th>
-                <th className="px-5 py-3.5">WhatsApp</th>
-                <th className="px-5 py-3.5">Status</th>
-                <th className="px-5 py-3.5 text-right">Actions</th>
+                <th className="whitespace-nowrap px-4 py-3">Member</th>
+                <th className="whitespace-nowrap px-4 py-3">Active Plan</th>
+                <th className="whitespace-nowrap px-4 py-3">Expiry Date</th>
+                <th className="whitespace-nowrap px-4 py-3">Paid / Due</th>
+                <th className="whitespace-nowrap px-4 py-3">WhatsApp</th>
+                <th className="whitespace-nowrap px-4 py-3">Status</th>
+                <th className="whitespace-nowrap px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
               {members.map((m) => (
                 <tr key={m.id} className="hover:bg-slate-800/40">
-                  <td className="px-5 py-4">
-                    <p className="font-semibold text-white">{m.full_name}</p>
-                    <p className="text-xs text-slate-400">
+                  <td className="px-4 py-3">
+                    <p className="truncate font-semibold text-white" title={m.full_name}>{m.full_name}</p>
+                    <p className="truncate text-xs text-slate-400" title={`${m.member_code} · ${m.phone}${m.email ? ` · ${m.email}` : ''}`}>
                       <span className="font-mono text-emerald-700">{m.member_code}</span> &bull; {m.phone} {m.email?` · ${m.email}`:''}
                     </p>
                   </td>
-                  <td className="px-5 py-4 text-slate-300">{m.plan_name || 'No active plan'}</td>
-                  <td className="px-5 py-4 text-slate-400">
+                  <td className="truncate px-4 py-3 text-slate-300" title={m.plan_name || 'No active plan'}>{m.plan_name || 'No active plan'}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-slate-400">
                     {m.end_date ? new Date(m.end_date).toLocaleDateString() : '—'}
                   </td>
-                  <td className="px-5 py-4 whitespace-nowrap"><p className="font-semibold text-emerald-700">₹{Number(m.total_paid||0).toLocaleString('en-IN')}</p>{Number(m.pending_amount||0)>0&&<p className="text-xs text-amber-700" title="Total due across all memberships, including old balances">₹{Number(m.pending_amount).toLocaleString('en-IN')} total due</p>}</td>
-                  <td className="px-5 py-4"><button className="text-xs font-medium text-emerald-700" onClick={()=>toggleWhatsapp(m)}>{m.whatsapp_opt_in?'Opted in · Turn off':'Not opted in · Turn on'}</button></td>
-                  <td className="px-5 py-4">
+                  <td className="whitespace-nowrap px-4 py-3"><p className="font-semibold text-emerald-700">₹{Number(m.total_paid||0).toLocaleString('en-IN')}</p>{Number(m.pending_amount||0)>0&&<p className="text-xs text-amber-700" title="Total due across all memberships, including old balances">₹{Number(m.pending_amount).toLocaleString('en-IN')} total due</p>}</td>
+                  <td className="px-4 py-3"><button className="text-left text-xs font-medium leading-snug text-emerald-700" onClick={()=>toggleWhatsapp(m)}>{m.whatsapp_opt_in?'Opted in · Turn off':'Not opted in · Turn on'}</button></td>
+                  <td className="whitespace-nowrap px-4 py-3">
                     <StatusBadge status={m.status} />
                   </td>
-                  <td className="px-5 py-4">
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <td className="px-4 py-3">
+                    <div className="ml-auto grid w-full max-w-[232px] grid-cols-2 gap-1.5">
                       {Number(m.pending_amount || 0) > 0 && (
-                        <button onClick={() => openCollect(m)} className="btn-action btn-action-primary">
+                        <button onClick={() => openCollect(m)} className="btn-action btn-action-primary col-span-2 w-full">
                           <IndianRupee className="w-3.5 h-3.5" />
                           Record Payment
                         </button>
                       )}
-                      <button onClick={() => showPayments(m)} className="btn-action btn-action-neutral">
+                      <button onClick={() => showPayments(m)} className="btn-action btn-action-neutral w-full">
                         <Receipt className="w-3.5 h-3.5" />
                         Payments
                       </button>
-                      <button onClick={() => showAttendance(m)} className="btn-action btn-action-neutral">
+                      <button onClick={() => showAttendance(m)} className="btn-action btn-action-neutral w-full">
                         <CalendarCheck className="w-3.5 h-3.5" />
                         Attendance
                       </button>
@@ -291,18 +300,18 @@ export default function MembersPage() {
                           setRenewMember(m);
                           setRenewForm({ plan_id: m.plan_id || plans[0]?.id || '', amount_paid: '', payment_method: 'cash' });
                         }}
-                        className="btn-action btn-action-neutral"
+                        className="btn-action btn-action-neutral w-full"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         Assign / Renew
                       </button>
                       {m.status === 'active' ? (
-                        <button onClick={() => handleStatusToggle(m, 'frozen')} className="btn-action btn-action-subtle">
+                        <button onClick={() => handleStatusToggle(m, 'frozen')} className="btn-action btn-action-subtle w-full">
                           <Snowflake className="w-3.5 h-3.5" />
                           Freeze
                         </button>
                       ) : (
-                        <button onClick={() => handleStatusToggle(m, 'active')} className="btn-action btn-action-subtle">
+                        <button onClick={() => handleStatusToggle(m, 'active')} className="btn-action btn-action-subtle w-full">
                           <Play className="w-3.5 h-3.5" />
                           Activate
                         </button>
@@ -382,9 +391,19 @@ export default function MembersPage() {
         isOpen={Boolean(collectMember)}
         onClose={() => { if (!collecting) setCollectMember(null); }}
         title={`Record Payment — ${collectMember?.full_name || ''}`}
+        footer={collectMember && (
+          <>
+            <button type="button" disabled={collecting} onClick={() => setCollectMember(null)} className="btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" form="record-payment-form" disabled={collecting} className="btn-primary">
+              {collecting ? 'Recording…' : 'Record Payment'}
+            </button>
+          </>
+        )}
       >
         {collectMember && (
-          <form onSubmit={handleCollectSubmit} className="space-y-4">
+          <form id="record-payment-form" onSubmit={handleCollectSubmit} className="space-y-3">
             <div className="rounded-lg bg-slate-50 p-3 text-sm">
               <p className="font-medium">
                 {collectMember.plan_name || 'Membership'}
@@ -457,14 +476,6 @@ export default function MembersPage() {
                 value={collectForm.reference}
                 onChange={(e) => setCollectForm({ ...collectForm, reference: e.target.value })}
               />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" disabled={collecting} onClick={() => setCollectMember(null)} className="btn-secondary">
-                Cancel
-              </button>
-              <button type="submit" disabled={collecting} className="btn-primary">
-                {collecting ? 'Recording…' : 'Record Payment'}
-              </button>
             </div>
           </form>
         )}
