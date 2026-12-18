@@ -240,15 +240,15 @@ export default function MembersPage() {
       {/* Members Table */}
       <div className="card overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[863px] table-fixed text-left text-sm">
+          <table className="w-full min-w-[800px] table-fixed text-left text-sm">
             <colgroup>
-              <col className="w-[165px]" />
-              <col className="w-[95px]" />
-              <col className="w-[95px]" />
-              <col className="w-[85px]" />
-              <col className="w-[90px]" />
-              <col className="w-[85px]" />
-              <col className="w-[248px]" />
+              <col className="w-[150px]" />
+              <col className="w-[80px]" />
+              <col className="w-[88px]" />
+              <col className="w-[88px]" />
+              <col className="w-[82px]" />
+              <col className="w-[78px]" />
+              <col className="w-[234px]" />
             </colgroup>
             <thead className="bg-slate-900 border-b border-slate-800 text-xs uppercase text-slate-400">
               <tr>
@@ -274,13 +274,13 @@ export default function MembersPage() {
                   <td className="whitespace-nowrap px-4 py-3 text-slate-400">
                     {m.end_date ? new Date(m.end_date).toLocaleDateString() : '—'}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3"><p className="font-semibold text-emerald-700">₹{Number(m.total_paid||0).toLocaleString('en-IN')}</p>{Number(m.pending_amount||0)>0&&<p className="text-xs text-amber-700" title="Total due across all memberships, including old balances">₹{Number(m.pending_amount).toLocaleString('en-IN')} total due</p>}</td>
+                  <td className="px-4 py-3"><p className="whitespace-nowrap font-semibold text-emerald-700">₹{Number(m.total_paid||0).toLocaleString('en-IN')}</p>{Number(m.pending_amount||0)>0&&<p className="text-[11px] leading-tight text-amber-700" title="Total due across all memberships, including old balances">₹{Number(m.pending_amount).toLocaleString('en-IN')} total due</p>}</td>
                   <td className="px-4 py-3"><button className="text-left text-xs font-medium leading-snug text-emerald-700" onClick={()=>toggleWhatsapp(m)}>{m.whatsapp_opt_in?<><span className="block">Opted in</span><span className="block">Turn off</span></>:<><span className="block">Not opted in</span><span className="block">Turn on</span></>}</button></td>
                   <td className="whitespace-nowrap px-4 py-3">
                     <StatusBadge status={m.status} />
                   </td>
                   <td className="px-4 py-3">
-                    <div className="ml-auto grid w-full max-w-[216px] grid-cols-2 gap-1.5">
+                    <div className="ml-auto grid w-full max-w-[202px] grid-cols-2 gap-1.5">
                       {Number(m.pending_amount || 0) > 0 && (
                         <button onClick={() => openCollect(m)} className="btn-action btn-action-primary col-span-2 w-full">
                           <IndianRupee className="w-3.5 h-3.5" />
