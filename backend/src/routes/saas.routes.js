@@ -11,7 +11,7 @@ import {encrypt,decrypt,hash,safeEqual} from '../lib/security.js';
 const r=Router();
 const auth=authenticate;
 const admin=authorize('admin');
-const staff=staff;
+const staff=authorize('admin','staff');
 const gym=req=>req.user.gym_id;
 
 const modules=[
