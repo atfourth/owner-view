@@ -2,10 +2,17 @@
 @tailwind components;
 @tailwind utilities;
 @layer base { body { @apply bg-slate-50 text-slate-900 antialiased; } }
-.card { @apply bg-white border border-slate-200 rounded-xl shadow-sm; }
-.input-field { @apply w-full rounded-lg bg-white border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500; }
-.btn-primary { @apply inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors; }
-.btn-secondary { @apply inline-flex items-center justify-center gap-2 rounded-lg bg-white border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors; }
+@layer components {
+  .card { @apply bg-white border border-slate-200 rounded-xl shadow-sm; }
+  .input-field { @apply w-full rounded-lg bg-white border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500; }
+  .btn-primary { @apply inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors; }
+  .btn-secondary { @apply inline-flex items-center justify-center gap-2 rounded-lg bg-white border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors; }
+  /* Compact, consistent actions for table rows (Members directory etc.) */
+  .btn-action { @apply inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50; }
+  .btn-action-primary { @apply border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700; }
+  .btn-action-neutral { @apply border-slate-300 bg-white text-slate-700 hover:border-slate-400 hover:bg-slate-50; }
+  .btn-action-subtle { @apply border-transparent bg-transparent text-slate-500 hover:bg-slate-100 hover:text-slate-700; }
+}
 /* The original page components used dark palette utility classes. Re-map those classes for the unified light UI. */
 .bg-slate-950,.bg-slate-900,.bg-slate-900\/90 { background-color:#fff !important; }
 .bg-slate-800,.bg-slate-800\/70,.bg-slate-800\/40 { background-color:#f8fafc !important; }
@@ -15,3 +22,18 @@
 .text-emerald-700,.text-emerald-700,.text-emerald-600 { color:#047857 !important; }
 .border-slate-800,.border-slate-700 { border-color:#e2e8f0 !important; }
 .hover\:bg-slate-800\/70:hover,.hover\:bg-slate-800\/40:hover { background-color:#ecfdf5 !important; }
+/* IronPulse brand loader: pulse line draws itself, then fades. Used only
+   for loading states — the permanent header logo never animates. */
+@keyframes brand-pulse-draw {
+  0% { stroke-dashoffset: 64; opacity: 0.35; }
+  55% { stroke-dashoffset: 0; opacity: 1; }
+  80% { stroke-dashoffset: 0; opacity: 1; }
+  100% { stroke-dashoffset: -64; opacity: 0.35; }
+}
+.brand-loader-path {
+  stroke-dasharray: 64;
+  animation: brand-pulse-draw 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand-loader-path { animation: none; stroke-dashoffset: 0; opacity: 1; }
+}
