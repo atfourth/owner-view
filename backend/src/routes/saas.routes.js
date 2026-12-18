@@ -427,7 +427,7 @@ r.get('/dashboard/stats',auth,async(req,res,next)=>{
     const g=gym(req);
 
     const [
-      members,revenue,attendance,expenses,
+      members,revenue,outstanding,attendance,expenses,
       expiring,checkins,modulesResult,recentPayments
     ]=await Promise.all([
 
@@ -462,6 +462,40 @@ r.get('/dashboard/stats',auth,async(req,res,next)=>{
           COUNT(*) FILTER(WHERE status='pending')::int pending_count
         FROM payments
         WHERE gym_id=$1 AND entry_type='payment'
+      `,[g]),
+
+      // Outstanding balances are derived from each member's latest
+      // subscription (original price minus paid receipts), matching the
+      // Members list. Pending invoice rows alone do not represent dues:
+      // a partial payment creates no pending row for the remaining balance.
+      query(`
+        SELECT
+          COALESCE(SUM(balance.pending_amount),0)::numeric(12,2)
+            pending_amount,
+          COUNT(*) FILTER(
+            WHERE balance.pending_amount>0
+          )::int pending_balance_count
+        FROM (
+          SELECT
+            GREATEST(
+              COALESCE(ms.total_amount,0)-COALESCE(paid.total_paid,0),0
+            ) pending_amount
+          FROM (
+            SELECT DISTINCT ON (user_id) *
+            FROM member_subscriptions
+            WHERE gym_id=$1
+            ORDER BY user_id,created_at DESC
+          ) ms
+          LEFT JOIN LATERAL (
+            SELECT COALESCE(SUM(total_amount),0) total_paid
+            FROM payments
+            WHERE gym_id=ms.gym_id
+              AND user_id=ms.user_id
+              AND subscription_id=ms.id
+              AND entry_type='payment'
+              AND status='paid'
+          ) paid ON TRUE
+        ) balance
       `,[g]),
 
       query(`
@@ -532,6 +566,7 @@ r.get('/dashboard/stats',auth,async(req,res,next)=>{
       stats:{
         ...members.rows[0],
         ...revenue.rows[0],
+        ...outstanding.rows[0],
         ...attendance.rows[0],
         ...expenses.rows[0],
         net_month:
@@ -1369,8 +1404,8 @@ r.post('/payments',...paymentAccess,authorize('admin','staff'),async(req,res,nex
         description,entry_type,recorded_by
       )
       VALUES(
-        $1,$2,$3,$4,$5,$5,$6,$7,
-        CASE WHEN $7='paid' THEN NOW() ELSE NULL END,
+        $1,$2,$3,$4,$5,$5,$6,$7::varchar,
+        CASE WHEN $7::varchar='paid' THEN NOW() ELSE NULL END,
         $8,'payment',$9
       )
       RETURNING *
@@ -1820,11 +1855,11 @@ r.post('/payments/:id/partial',...paymentAccess,authorize('admin','staff'),async
     // 4. Update the pending invoice balance; if fully satisfied (remaining === 0), mark as paid
     const updated=await c.query(
       `UPDATE payments
-       SET amount=$1,
-           total_amount=$1,
-           status=CASE WHEN $1=0 THEN 'paid' ELSE 'pending' END,
-           paid_at=CASE WHEN $1=0 THEN NOW() ELSE NULL END,
-           recorded_by=CASE WHEN $1=0 THEN $4 ELSE recorded_by END
+       SET amount=$1::numeric,
+           total_amount=$1::numeric,
+           status=CASE WHEN $1::numeric=0 THEN 'paid' ELSE 'pending' END,
+           paid_at=CASE WHEN $1::numeric=0 THEN NOW() ELSE NULL END,
+           recorded_by=CASE WHEN $1::numeric=0 THEN $4 ELSE recorded_by END
        WHERE id=$2 AND gym_id=$3 AND status='pending'
        RETURNING *`,
       [remaining,invoice.id,gym(req),req.user.id]
