@@ -4,6 +4,7 @@ import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import StatCard from '../components/StatCard';
 import StatusBadge from '../components/StatusBadge';
+import { BrandLoader } from '../components/Brand';
 
 export default function DashboardPage() {
   const { user } = useAuth();
@@ -19,7 +20,7 @@ export default function DashboardPage() {
   }, []);
 
   if (loading) {
-    return <div className="text-slate-400">Loading gym metrics...</div>;
+    return <div className="flex justify-center py-16"><BrandLoader label="Loading gym metrics…" /></div>;
   }
 
   const kpis = data?.kpis || {};
