@@ -1552,6 +1552,22 @@ r.get('/payments',...paymentAccess,staff,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
+
+// Optional payment date (YYYY-MM-DD) for recording a receipt received on
+// an earlier day. Future dates are rejected; paid_at is stored at midday
+// so timezone conversion cannot shift the revenue month.
+export function validatePaymentDate(value){
+  if(value===undefined||value===null||value==='')return null;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return 'Payment date must be in YYYY-MM-DD format';
+  const parsed=new Date(`${value}T12:00:00Z`);
+  if(Number.isNaN(parsed.getTime())||parsed.toISOString().slice(0,10)!==value)
+    return 'Payment date is not a valid calendar date';
+  const todayIst=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());
+  if(value>todayIst)return 'Payment date cannot be in the future';
+  if(value<'2000-01-01')return 'Payment date is too far in the past';
+  return null;
+}
+
 // Record a payment against the member's outstanding balances, oldest
 // subscription first, so debt left on an old membership is payable after
 // renewal. A paid amount spanning two subscriptions is split into one
@@ -1567,8 +1583,14 @@ r.post('/payments',...paymentAccess,staff,async(req,res,next)=>{
         'cash','upi','bank_transfer','card','online'
       ]),
       status:z.enum(['paid','pending']).default('paid'),
-      description:z.string().optional()
+      description:z.string().max(500).optional(),
+      payment_date:z.string().optional(),
+      reference:z.string().max(80).optional()
     }).parse(req.body);
+
+    const dateError=validatePaymentDate(d.payment_date);
+    if(dateError)
+      throw Object.assign(new Error(dateError),{status:400});
 
     const amount=Math.round(d.amount*100)/100;
 
@@ -1680,7 +1702,11 @@ r.post('/payments',...paymentAccess,staff,async(req,res,next)=>{
         )
         VALUES(
           $1,$2,$3,$4,$5,$5,$6,$7::varchar,
-          CASE WHEN $7::varchar='paid' THEN NOW() ELSE NULL END,
+          CASE
+            WHEN $7::varchar<>'paid' THEN NULL
+            WHEN $10::date IS NOT NULL THEN $10::date+TIME '12:00'
+            ELSE NOW()
+          END,
           $8,'payment',$9
         )
         RETURNING *
@@ -1692,8 +1718,10 @@ r.post('/payments',...paymentAccess,staff,async(req,res,next)=>{
         a.amount,
         d.payment_method,
         d.status,
-        d.description||'Membership payment',
-        req.user.id
+        (d.description||'Membership payment')+
+          (d.reference?` (Ref: ${d.reference})`:''),
+        req.user.id,
+        d.payment_date||null
       ]);
       payments.push(payment.rows[0]);
     }
