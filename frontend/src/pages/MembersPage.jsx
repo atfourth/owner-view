@@ -23,10 +23,11 @@ export default function MembersPage() {
     phone: '',
     fitness_goal: '',
     plan_id: '',
+    amount_paid: '',
     payment_method: 'cash',
     whatsapp_opt_in: false,
   });
-  const [renewForm, setRenewForm] = useState({ plan_id: '', payment_method: 'cash' });
+  const [renewForm, setRenewForm] = useState({ plan_id: '', amount_paid: '', payment_method: 'cash' });
   const [error, setError] = useState('');
 
   async function loadData() {
@@ -49,15 +50,41 @@ export default function MembersPage() {
     loadData();
   }, [search, statusFilter]);
 
+  function planPrice(planId) {
+    const plan = plans.find((p) => p.id === planId);
+    return plan ? Number(plan.price) : 0;
+  }
+
+  // Returns an error message, or null when amount_paid is within 0..price.
+  function validateAmountPaid(planId, amountPaid) {
+    const amount = Number(amountPaid || 0);
+    if (!Number.isFinite(amount) || amount < 0) {
+      return 'Amount paid cannot be negative.';
+    }
+    const price = planPrice(planId);
+    if (amount > price) {
+      return `Amount paid cannot exceed the plan price of ₹${price.toLocaleString('en-IN')}.`;
+    }
+    return null;
+  }
+
   async function handleCreateMember(e) {
     e.preventDefault();
     setError('');
+    const validationError = validateAmountPaid(newMember.plan_id, newMember.amount_paid);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
     try {
-      const payload = { ...newMember };
-      if (!payload.plan_id) delete payload.plan_id;
+      const payload = { ...newMember, amount_paid: Number(newMember.amount_paid || 0) };
+      if (!payload.plan_id) {
+        delete payload.plan_id;
+        delete payload.amount_paid;
+      }
       await api.createMember(payload);
       setIsAddOpen(false);
-      setNewMember({ full_name: '', email: '', phone: '', fitness_goal: '', plan_id: '', payment_method: 'cash', whatsapp_opt_in: false });
+      setNewMember({ full_name: '', email: '', phone: '', fitness_goal: '', plan_id: '', amount_paid: '', payment_method: 'cash', whatsapp_opt_in: false });
       loadData();
     } catch (err) {
       setError(err.message);
@@ -80,8 +107,16 @@ export default function MembersPage() {
   async function handleRenewSubmit(e) {
     e.preventDefault();
     setError('');
+    const validationError = validateAmountPaid(renewForm.plan_id, renewForm.amount_paid);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
     try {
-      await api.assignSubscription(renewMember.id, renewForm);
+      await api.assignSubscription(renewMember.id, {
+        ...renewForm,
+        amount_paid: Number(renewForm.amount_paid || 0),
+      });
       setRenewMember(null);
       loadData();
     } catch (err) {
@@ -165,7 +200,7 @@ export default function MembersPage() {
                     <button
                       onClick={() => {
                         setRenewMember(m);
-                        setRenewForm({ plan_id: m.plan_id || plans[0]?.id || '', payment_method: 'cash' });
+                        setRenewForm({ plan_id: m.plan_id || plans[0]?.id || '', amount_paid: '', payment_method: 'cash' });
                       }}
                       className="btn-secondary py-1.5 px-3 text-xs"
                     >
@@ -249,7 +284,7 @@ export default function MembersPage() {
             <select
               className="input-field"
               value={newMember.plan_id}
-              onChange={(e) => setNewMember({ ...newMember, plan_id: e.target.value })}
+              onChange={(e) => setNewMember({ ...newMember, plan_id: e.target.value, amount_paid: e.target.value ? newMember.amount_paid : '' })}
             >
               <option value="">-- None (Assign later) --</option>
               {plans.map((p) => (
@@ -259,6 +294,24 @@ export default function MembersPage() {
               ))}
             </select>
           </div>
+          {newMember.plan_id && (
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">Amount paid (₹)</label>
+              <input
+                type="number"
+                min="0"
+                max={planPrice(newMember.plan_id)}
+                step="0.01"
+                className="input-field"
+                placeholder="0"
+                value={newMember.amount_paid}
+                onChange={(e) => setNewMember({ ...newMember, amount_paid: e.target.value })}
+              />
+              <p className="text-xs text-slate-400 mt-1">
+                Plan price ₹{planPrice(newMember.plan_id).toLocaleString('en-IN')} · Pending ₹{Math.max(planPrice(newMember.plan_id) - Number(newMember.amount_paid || 0), 0).toLocaleString('en-IN')}
+              </p>
+            </div>
+          )}
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1">Payment Method</label>
             <select
@@ -305,6 +358,22 @@ export default function MembersPage() {
                 </option>
               ))}
             </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">Amount paid (₹)</label>
+            <input
+              type="number"
+              min="0"
+              max={planPrice(renewForm.plan_id)}
+              step="0.01"
+              className="input-field"
+              placeholder="0"
+              value={renewForm.amount_paid}
+              onChange={(e) => setRenewForm({ ...renewForm, amount_paid: e.target.value })}
+            />
+            <p className="text-xs text-slate-400 mt-1">
+              Plan price ₹{planPrice(renewForm.plan_id).toLocaleString('en-IN')} · Pending ₹{Math.max(planPrice(renewForm.plan_id) - Number(renewForm.amount_paid || 0), 0).toLocaleString('en-IN')}
+            </p>
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1">Payment Method</label>
