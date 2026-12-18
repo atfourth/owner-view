@@ -11,6 +11,7 @@ import {encrypt,decrypt,hash,safeEqual} from '../lib/security.js';
 const r=Router();
 const auth=authenticate;
 const admin=authorize('admin');
+const staff=staff;
 const gym=req=>req.user.gym_id;
 
 const modules=[
@@ -80,6 +81,100 @@ async function integration(g,provider){
     ?decrypt(q.rows[0].config_encrypted):null;
 }
 
+// Renewal payment links (reminder job) carry this marker in the payment
+// description so the webhook knows to extend the membership, not just
+// settle the expiring subscription. Legacy reminder descriptions
+// ("<plan> renewal payment link") are also recognised.
+const RENEWAL_MARKER='[ironpulse:renewal]';
+function isRenewalPayment(payment){
+  const d=String(payment?.description||'');
+  return d.includes(RENEWAL_MARKER)||/renewal payment link/i.test(d);
+}
+
+// Duplicate-collection guard: a pending invoice backed by a live Razorpay
+// payment link must not also be settled manually, or the member could pay
+// the link afterwards and be charged twice. We try to cancel the link via
+// Razorpay first; if that is not possible we reject with 409 and tell the
+// owner what to do. Runs inside the caller's transaction (invoice locked).
+async function cancelLivePaymentLinks(c,g,paymentId){
+  const orders=await c.query(`
+    SELECT id,provider_order_id
+    FROM payment_orders
+    WHERE gym_id=$1 AND payment_id=$2
+      AND status IN ('created','pending')
+    FOR UPDATE
+  `,[g,paymentId]);
+
+  if(!orders.rowCount)return;
+
+  const cfg=await integration(g,'razorpay');
+  const conflict=msg=>Object.assign(new Error(msg),{status:409});
+
+  for(const order of orders.rows){
+    const linkId=String(order.provider_order_id||'');
+    if(!linkId.startsWith('plink_')||!cfg)
+      throw conflict(
+        'This invoice has a live online payment link. Cancel or expire the link in Razorpay, or let the member pay online, before recording a manual payment against it.'
+      );
+
+    let resp,data;
+    try{
+      resp=await fetch(
+        `https://api.razorpay.com/v1/payment_links/${encodeURIComponent(linkId)}/cancel`,
+        {
+          method:'POST',
+          headers:{
+            Authorization:`Basic ${Buffer.from(
+              `${cfg.keyId}:${cfg.keySecret}`
+            ).toString('base64')}`,
+            'Content-Type':'application/json'
+          },
+          body:'{}'
+        }
+      );
+      data=await resp.json().catch(()=>({}));
+    }catch(e){
+      throw conflict(
+        'Could not reach Razorpay to cancel the live payment link for this invoice. Try again, or cancel the link in Razorpay before recording a manual payment.'
+      );
+    }
+
+    // 'paid' means the member already paid online: never settle manually.
+    if(data.status==='paid')
+      throw conflict(
+        'The member has already paid this invoice online. Do not record a manual payment against it.'
+      );
+
+    if(!resp.ok&&data.status!=='cancelled'&&data.status!=='expired')
+      throw conflict(
+        'Razorpay did not cancel the live payment link for this invoice ('+
+        (data.error?.description||'provider error')+
+        '). Cancel or expire the link in Razorpay, or let the member pay online, before recording a manual payment.'
+      );
+
+    await c.query(
+      "UPDATE payment_orders SET status='cancelled' WHERE id=$1 AND gym_id=$2",
+      [order.id,g]
+    );
+  }
+}
+
+// Same guard for recording cash against a subscription that has a live
+// online link for its outstanding balance.
+async function guardSubscriptionLiveLinks(c,g,subscriptionId){
+  const q=await c.query(`
+    SELECT p.id
+    FROM payments p
+    JOIN payment_orders po
+      ON po.payment_id=p.id AND po.gym_id=p.gym_id
+    WHERE p.gym_id=$1 AND p.subscription_id=$2
+      AND p.status='pending'
+      AND po.status IN ('created','pending')
+  `,[g,subscriptionId]);
+  for(const row of q.rows)
+    await cancelLivePaymentLinks(c,g,row.id);
+}
+
 async function sendWhatsApp(g,phone,template,params=[]){
   const cfg=await integration(g,'whatsapp');
   if(!cfg)throw new Error('WhatsApp is not configured for this gym');
@@ -132,9 +227,14 @@ async function logNotification(g,phone,kind,id,status,error=null,providerId=null
 }
 
 // Reconcile a confirmed Razorpay payment.
-// Existing-member payments only settle the linked transaction.
-// Trial payments can convert a trial visitor into a member.
-async function reconcilePayment(g,providerOrderId){
+// - Trial payments convert a trial visitor into a member.
+// - Renewal payments (reminder-job links) create the next subscription so
+//   the member's expiry actually extends.
+// - Other payments settle the linked transaction.
+// Idempotent: a duplicate webhook finds the order already paid (or the
+// payment already allocated to the renewal subscription) and does nothing.
+// Amount is verified against the expected invoice amount before settling.
+async function reconcilePayment(g,{providerOrderId=null,paymentId=null,paidAmountPaise=null}={}){
   const c=await pool.connect();
 
   try{
@@ -145,31 +245,62 @@ async function reconcilePayment(g,providerOrderId){
         po.id order_row_id,
         po.payment_id,
         po.status order_status,
+        po.amount_paise,
+        po.provider_order_id,
         p.trial_visitor_id,
         p.subscription_id,
-        p.user_id
+        p.user_id,
+        p.total_amount,
+        p.status payment_status,
+        p.entry_type,
+        p.description
       FROM payment_orders po
       JOIN payments p
         ON p.id=po.payment_id AND p.gym_id=po.gym_id
-      WHERE po.gym_id=$1 AND po.provider_order_id=$2
+      WHERE po.gym_id=$1
+        AND (
+          ($2::text IS NOT NULL AND po.provider_order_id=$2)
+          OR ($3::uuid IS NOT NULL AND po.payment_id=$3)
+        )
       FOR UPDATE
-    `,[g,providerOrderId]);
+    `,[g,providerOrderId,paymentId]);
 
     if(!q.rowCount){
       await c.query('COMMIT');
-      return;
+      return {ignored:'unknown_order'};
     }
 
     const row=q.rows[0];
 
-    if(row.order_status==='paid'){
+    if(row.order_status==='paid'||row.payment_status==='paid'){
+      await c.query(
+        "UPDATE payment_orders SET status='paid' WHERE id=$1",
+        [row.order_row_id]
+      );
       await c.query('COMMIT');
-      return;
+      return {ignored:'already_paid'};
+    }
+
+    // Never settle an invoice for a different amount than expected.
+    if(paidAmountPaise!==null&&paidAmountPaise!==undefined){
+      const expectedPaise=Number(row.amount_paise)||
+        Math.round(Number(row.total_amount)*100);
+      if(Number(paidAmountPaise)!==expectedPaise){
+        console.error(
+          'Razorpay webhook amount mismatch for gym',g,
+          'payment',row.payment_id,
+          'expected paise',expectedPaise,
+          'received paise',paidAmountPaise,
+          '- not settling invoice'
+        );
+        await c.query('COMMIT');
+        return {ignored:'amount_mismatch'};
+      }
     }
 
     await c.query(`
       UPDATE payments
-      SET status='paid',paid_at=NOW()
+      SET status='paid',paid_at=NOW(),entry_type='payment'
       WHERE id=$1 AND gym_id=$2
     `,[row.payment_id,g]);
 
@@ -270,9 +401,84 @@ async function reconcilePayment(g,providerOrderId){
           `,[memberId,trial.id,g]);
         }
       }
+    }else if(isRenewalPayment(row)&&row.user_id&&row.subscription_id){
+      // Renewal link paid: extend the membership with a new subscription
+      // for the same plan, starting the day after the old one ends (or
+      // today if it already expired), and allocate this payment to it so
+      // balances/revenue are correct. The old subscription keeps its own
+      // price and receipts; any old debt stays visible separately.
+      const old=await c.query(`
+        SELECT ms.id,ms.plan_id,ms.end_date,mp.duration_days,mp.price
+        FROM member_subscriptions ms
+        JOIN membership_plans mp
+          ON mp.id=ms.plan_id AND mp.gym_id=ms.gym_id
+        WHERE ms.id=$1 AND ms.gym_id=$2 AND ms.user_id=$3
+        FOR UPDATE
+      `,[row.subscription_id,g,row.user_id]);
+
+      if(old.rowCount){
+        const o=old.rows[0];
+
+        // Idempotency: if a subscription for this member/plan already
+        // starts on the computed renewal start date, reuse it instead of
+        // creating a second one (duplicate webhook / retry).
+        const existing=await c.query(`
+          SELECT id
+          FROM member_subscriptions
+          WHERE gym_id=$1 AND user_id=$2 AND plan_id=$3 AND id<>$4
+            AND start_date=GREATEST($5::date+1,CURRENT_DATE)
+          ORDER BY created_at DESC
+          LIMIT 1
+          FOR UPDATE
+        `,[g,row.user_id,o.plan_id,o.id,o.end_date]);
+
+        let newSubId;
+        if(existing.rowCount){
+          newSubId=existing.rows[0].id;
+        }else{
+          await c.query(`
+            UPDATE member_subscriptions
+            SET status='expired'
+            WHERE gym_id=$1 AND user_id=$2 AND status='active' AND id<>$3
+          `,[g,row.user_id,o.id]);
+
+          const sub=(await c.query(`
+            INSERT INTO member_subscriptions(
+              gym_id,user_id,plan_id,start_date,end_date,status,total_amount
+            )
+            VALUES(
+              $1,$2,$3,
+              GREATEST($4::date+1,CURRENT_DATE),
+              GREATEST($4::date+1,CURRENT_DATE)+($5-1),
+              'active',$6
+            )
+            RETURNING id
+          `,[g,row.user_id,o.plan_id,o.end_date,o.duration_days,o.price])).rows[0];
+          newSubId=sub.id;
+
+          // The expiring subscription is superseded by the renewal.
+          await c.query(`
+            UPDATE member_subscriptions
+            SET status='expired'
+            WHERE id=$1 AND gym_id=$2
+          `,[o.id,g]);
+        }
+
+        await c.query(`
+          UPDATE payments
+          SET subscription_id=$1,entry_type='payment'
+          WHERE id=$2 AND gym_id=$3
+        `,[newSubId,row.payment_id,g]);
+
+        await c.query(`
+          UPDATE users SET status='active'
+          WHERE id=$1 AND gym_id=$2
+        `,[row.user_id,g]);
+      }
     }
 
     await c.query('COMMIT');
+    return {settled:true};
   }catch(e){
     await c.query('ROLLBACK').catch(()=>{});
     throw e;
@@ -422,7 +628,7 @@ r.get('/me',auth,async(req,res,next)=>{
 });
 
 // Dashboard.
-r.get('/dashboard/stats',auth,async(req,res,next)=>{
+r.get('/dashboard/stats',auth,staff,async(req,res,next)=>{
   try{
     const g=gym(req);
 
@@ -464,28 +670,25 @@ r.get('/dashboard/stats',auth,async(req,res,next)=>{
         WHERE gym_id=$1 AND entry_type='payment'
       `,[g]),
 
-      // Outstanding balances are derived from each member's latest
-      // subscription (original price minus paid receipts), matching the
-      // Members list. Pending invoice rows alone do not represent dues:
-      // a partial payment creates no pending row for the remaining balance.
+      // Outstanding balances are derived per subscription (original price
+      // minus paid receipts) across ALL of a member's subscriptions, so
+      // debt left on an old membership stays visible after renewal.
+      // Pending invoice rows alone do not represent dues: a partial
+      // payment creates no pending row for the remaining balance.
       query(`
         SELECT
           COALESCE(SUM(balance.pending_amount),0)::numeric(12,2)
             pending_amount,
-          COUNT(*) FILTER(
+          COUNT(DISTINCT balance.user_id) FILTER(
             WHERE balance.pending_amount>0
           )::int pending_balance_count
         FROM (
           SELECT
+            ms.user_id,
             GREATEST(
               COALESCE(ms.total_amount,0)-COALESCE(paid.total_paid,0),0
             ) pending_amount
-          FROM (
-            SELECT DISTINCT ON (user_id) *
-            FROM member_subscriptions
-            WHERE gym_id=$1
-            ORDER BY user_id,created_at DESC
-          ) ms
+          FROM member_subscriptions ms
           LEFT JOIN LATERAL (
             SELECT COALESCE(SUM(total_amount),0) total_paid
             FROM payments
@@ -495,6 +698,7 @@ r.get('/dashboard/stats',auth,async(req,res,next)=>{
               AND entry_type='payment'
               AND status='paid'
           ) paid ON TRUE
+          WHERE ms.gym_id=$1
         ) balance
       `,[g]),
 
@@ -847,7 +1051,7 @@ r.get('/plans',auth,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.post('/plans',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.post('/plans',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({
       name:z.string().min(2),
@@ -902,7 +1106,7 @@ r.patch('/plans/:id',auth,admin,async(req,res,next)=>{
 });
 
 // Create a member and, when selected, their first membership.
-r.post('/members',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.post('/members',auth,staff,async(req,res,next)=>{
   const c=await pool.connect();
   try{
     const d=z.object({
@@ -966,7 +1170,7 @@ r.post('/members',auth,authorize('admin','staff'),async(req,res,next)=>{
 });
 
 // Update basic member details, scoped to the authenticated gym.
-r.patch('/members/:id',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.patch('/members/:id',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({
       full_name:z.string().trim().min(2).max(160).optional(),
@@ -986,7 +1190,7 @@ r.patch('/members/:id',auth,authorize('admin','staff'),async(req,res,next)=>{
 });
 
 // Member directory with actual collected payments and outstanding balance.
-r.get('/members',auth,async(req,res,next)=>{
+r.get('/members',auth,staff,async(req,res,next)=>{
   try{
     const s=String(req.query.search||'').trim();
     const status=String(req.query.status||'');
@@ -1005,16 +1209,18 @@ r.get('/members',auth,async(req,res,next)=>{
         ms.status subscription_status,
         mp.name plan_name,
         ms.total_amount,
-        COALESCE(paid.total_paid,0)::numeric(12,2) total_paid,
+        -- Balances cover ALL of the member's subscriptions, so debt left
+        -- on an old membership stays visible (and payable) after renewal.
+        -- Plan/expiry above still describe the latest subscription.
+        COALESCE(bal.total_paid,0)::numeric(12,2) total_paid,
+        COALESCE(bal.pending_amount,0)::numeric(12,2) pending_amount,
         GREATEST(
           COALESCE(ms.total_amount,0)-COALESCE(paid.total_paid,0),0
-        )::numeric(12,2) pending_amount,
+        )::numeric(12,2) latest_pending_amount,
         CASE
           WHEN ms.id IS NULL THEN 'no_membership'
-          WHEN GREATEST(
-            COALESCE(ms.total_amount,0)-COALESCE(paid.total_paid,0),0
-          )=0 THEN 'fully_paid'
-          WHEN COALESCE(paid.total_paid,0)=0 THEN 'pending'
+          WHEN COALESCE(bal.pending_amount,0)=0 THEN 'fully_paid'
+          WHEN COALESCE(bal.total_paid,0)=0 THEN 'pending'
           ELSE 'partial'
         END payment_status
       FROM users u
@@ -1036,6 +1242,24 @@ r.get('/members',auth,async(req,res,next)=>{
           AND entry_type='payment'
           AND status='paid'
       ) paid ON TRUE
+      LEFT JOIN LATERAL(
+        SELECT
+          COALESCE(SUM(COALESCE(p2.total_paid,0)),0) total_paid,
+          COALESCE(SUM(GREATEST(
+            COALESCE(ms2.total_amount,0)-COALESCE(p2.total_paid,0),0
+          )),0) pending_amount
+        FROM member_subscriptions ms2
+        LEFT JOIN LATERAL(
+          SELECT COALESCE(SUM(total_amount),0) total_paid
+          FROM payments
+          WHERE gym_id=ms2.gym_id
+            AND user_id=ms2.user_id
+            AND subscription_id=ms2.id
+            AND entry_type='payment'
+            AND status='paid'
+        ) p2 ON TRUE
+        WHERE ms2.gym_id=u.gym_id AND ms2.user_id=u.id
+      ) bal ON TRUE
       WHERE u.gym_id=$1
         AND u.role='member'
         AND (
@@ -1063,7 +1287,7 @@ r.get('/members',auth,async(req,res,next)=>{
 
 // Assign or renew membership. Amount paid is a real transaction;
 // pending balance is derived from total_amount minus successful payments.
-r.post('/members/:id/subscriptions',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.post('/members/:id/subscriptions',auth,staff,async(req,res,next)=>{
   const c=await pool.connect();
 
   try{
@@ -1162,7 +1386,7 @@ r.post('/members/:id/subscriptions',auth,authorize('admin','staff'),async(req,re
   }finally{c.release();}
 });
 // Attendance.
-r.get('/attendance',auth,async(req,res,next)=>{
+r.get('/attendance',auth,staff,async(req,res,next)=>{
   try{
     const active=String(req.query.activeOnly)==='true';
 
@@ -1191,7 +1415,7 @@ r.get('/attendance',auth,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.post('/attendance/check-in',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.post('/attendance/check-in',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({
       member_id:z.string().optional(),
@@ -1257,7 +1481,7 @@ r.post('/attendance/check-in',auth,authorize('admin','staff'),async(req,res,next
   }catch(e){next(e);}
 });
 
-r.patch('/attendance/:id/check-out',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.patch('/attendance/:id/check-out',auth,staff,async(req,res,next)=>{
   try{
     const q=await query(`
       UPDATE attendance_logs
@@ -1274,7 +1498,7 @@ r.patch('/attendance/:id/check-out',auth,authorize('admin','staff'),async(req,re
 });
 
 // Attendance history for one member.
-r.get('/members/:id/attendance',auth,async(req,res,next)=>{
+r.get('/members/:id/attendance',auth,staff,async(req,res,next)=>{
   try{
     const member=await query("SELECT id FROM users WHERE id=$1 AND gym_id=$2 AND role='member'",[req.params.id,gym(req)]);
     if(!member.rowCount)return res.status(404).json({message:'Member not found'});
@@ -1287,7 +1511,7 @@ r.get('/members/:id/attendance',auth,async(req,res,next)=>{
 const paymentAccess=[auth,moduleGate('payments')];
 
 // Payment history for one member, including the staff member who recorded it.
-r.get('/members/:id/payments',...paymentAccess,async(req,res,next)=>{
+r.get('/members/:id/payments',...paymentAccess,staff,async(req,res,next)=>{
   try{
     const member=await query("SELECT id FROM users WHERE id=$1 AND gym_id=$2 AND role='member'",[req.params.id,gym(req)]);
     if(!member.rowCount)return res.status(404).json({message:'Member not found'});
@@ -1305,7 +1529,7 @@ r.get('/members/:id/payments',...paymentAccess,async(req,res,next)=>{
 
 // Only actual payment transactions appear in the Payments page.
 // Balance placeholders are not transactions received from a member.
-r.get('/payments',...paymentAccess,async(req,res,next)=>{
+r.get('/payments',...paymentAccess,staff,async(req,res,next)=>{
   try{
     const q=await query(`
       SELECT
@@ -1315,7 +1539,11 @@ r.get('/payments',...paymentAccess,async(req,res,next)=>{
       FROM payments p
       LEFT JOIN users u ON u.id=p.user_id AND u.gym_id=p.gym_id
       LEFT JOIN trial_visitors tv ON tv.id=p.trial_visitor_id AND tv.gym_id=p.gym_id
-      WHERE p.gym_id=$1 AND p.entry_type='payment'
+      WHERE p.gym_id=$1
+        AND (
+          p.entry_type='payment'
+          OR (p.entry_type='balance' AND p.status='pending')
+        )
       ORDER BY p.created_at DESC
       LIMIT 500
     `,[gym(req)]);
@@ -1324,9 +1552,11 @@ r.get('/payments',...paymentAccess,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-// Record a payment against the member's latest membership.
-// This does not create or renew a membership.
-r.post('/payments',...paymentAccess,authorize('admin','staff'),async(req,res,next)=>{
+// Record a payment against the member's outstanding balances, oldest
+// subscription first, so debt left on an old membership is payable after
+// renewal. A paid amount spanning two subscriptions is split into one
+// receipt row per subscription. This does not create/renew a membership.
+r.post('/payments',...paymentAccess,staff,async(req,res,next)=>{
   const c=await pool.connect();
 
   try{
@@ -1340,6 +1570,8 @@ r.post('/payments',...paymentAccess,authorize('admin','staff'),async(req,res,nex
       description:z.string().optional()
     }).parse(req.body);
 
+    const amount=Math.round(d.amount*100)/100;
+
     await c.query('BEGIN');
 
     const member=await c.query(`
@@ -1352,83 +1584,130 @@ r.post('/payments',...paymentAccess,authorize('admin','staff'),async(req,res,nex
     if(!member.rowCount)
       throw Object.assign(new Error('Member not found'),{status:404});
 
-    const sub=await c.query(`
-      SELECT id,total_amount
-      FROM member_subscriptions
-      WHERE gym_id=$1 AND user_id=$2
-      ORDER BY created_at DESC
-      LIMIT 1
-      FOR UPDATE
+    const subs=await c.query(`
+      SELECT
+        ms.id,
+        ms.total_amount,
+        COALESCE(paid.total_paid,0) total_paid
+      FROM member_subscriptions ms
+      LEFT JOIN LATERAL(
+        SELECT COALESCE(SUM(total_amount),0) total_paid
+        FROM payments
+        WHERE gym_id=ms.gym_id
+          AND user_id=ms.user_id
+          AND subscription_id=ms.id
+          AND entry_type='payment'
+          AND status='paid'
+      ) paid ON TRUE
+      WHERE ms.gym_id=$1 AND ms.user_id=$2
+      ORDER BY ms.created_at ASC,ms.id ASC
+      FOR UPDATE OF ms
     `,[gym(req),d.member_id]);
 
-    if(!sub.rowCount)
+    if(!subs.rowCount)
       throw Object.assign(
         new Error('This member has no membership'),
         {status:400}
       );
 
-    const subscription=sub.rows[0];
+    const balances=subs.rows.map(row=>({
+      id:row.id,
+      total:Number(row.total_amount),
+      received:Number(row.total_paid),
+      outstanding:Math.max(
+        0,Number(row.total_amount)-Number(row.total_paid)
+      )
+    }));
 
-    const paid=await c.query(`
-      SELECT COALESCE(SUM(total_amount),0) AS total_paid
-      FROM payments
-      WHERE gym_id=$1
-        AND user_id=$2
-        AND subscription_id=$3
-        AND entry_type='payment'
-        AND status='paid'
-    `,[gym(req),d.member_id,subscription.id]);
+    const totalPrice=balances.reduce((sum,b)=>sum+b.total,0);
+    const totalReceived=balances.reduce((sum,b)=>sum+b.received,0);
+    const totalOutstanding=balances.reduce(
+      (sum,b)=>sum+b.outstanding,0
+    );
 
-    const total=Number(subscription.total_amount);
-    const received=Number(paid.rows[0].total_paid);
-    const outstanding=Math.max(0,total-received);
-
-    if(outstanding<=0)
+    if(totalOutstanding<=0)
       throw Object.assign(
         new Error('This membership is already fully paid'),
         {status:400}
       );
 
-    if(d.amount>outstanding)
+    if(amount>totalOutstanding)
       throw Object.assign(
         new Error(
-          `Amount cannot exceed the outstanding balance of ₹${outstanding.toFixed(2)}`
+          `Amount cannot exceed the outstanding balance of ₹${totalOutstanding.toFixed(2)}`
         ),
         {status:400}
       );
 
-    const payment=await c.query(`
-      INSERT INTO payments(
-        gym_id,invoice_number,user_id,subscription_id,
-        amount,total_amount,payment_method,status,paid_at,
-        description,entry_type,recorded_by
-      )
-      VALUES(
-        $1,$2,$3,$4,$5,$5,$6,$7::varchar,
-        CASE WHEN $7::varchar='paid' THEN NOW() ELSE NULL END,
-        $8,'payment',$9
-      )
-      RETURNING *
-    `,[
-      gym(req),
-      invoiceNumber(),
-      d.member_id,
-      subscription.id,
-      d.amount,
-      d.payment_method,
-      d.status,
-      d.description||'Membership payment',
-      req.user.id
-    ]);
+    // Allocate oldest-first. A pending invoice is a single row against
+    // the oldest outstanding subscription, capped at that balance so
+    // pending rows cannot over-commit the member's total dues.
+    const allocations=[];
+    let remaining=amount;
+    for(const b of balances){
+      if(remaining<=0)break;
+      if(b.outstanding<=0)continue;
+      const allocated=d.status==='pending'
+        ?Math.min(remaining,b.outstanding)
+        :Math.min(remaining,b.outstanding);
+      allocations.push({subscription_id:b.id,amount:allocated});
+      remaining=Math.round((remaining-allocated)*100)/100;
+      if(d.status==='pending')break;
+    }
+
+    if(d.status==='pending'&&remaining>0)
+      throw Object.assign(
+        new Error(
+          `A pending invoice cannot exceed the oldest outstanding balance of ₹${allocations[0].amount.toFixed(2)}. Record it as paid, or split it across memberships.`
+        ),
+        {status:400}
+      );
+
+    // Duplicate-collection guard: settling manually while a Razorpay
+    // link for the same balance is live could double-charge the member.
+    if(d.status==='paid'){
+      for(const a of allocations)
+        await guardSubscriptionLiveLinks(c,gym(req),a.subscription_id);
+    }
+
+    const payments=[];
+    for(const a of allocations){
+      const payment=await c.query(`
+        INSERT INTO payments(
+          gym_id,invoice_number,user_id,subscription_id,
+          amount,total_amount,payment_method,status,paid_at,
+          description,entry_type,recorded_by
+        )
+        VALUES(
+          $1,$2,$3,$4,$5,$5,$6,$7::varchar,
+          CASE WHEN $7::varchar='paid' THEN NOW() ELSE NULL END,
+          $8,'payment',$9
+        )
+        RETURNING *
+      `,[
+        gym(req),
+        invoiceNumber(),
+        d.member_id,
+        a.subscription_id,
+        a.amount,
+        d.payment_method,
+        d.status,
+        d.description||'Membership payment',
+        req.user.id
+      ]);
+      payments.push(payment.rows[0]);
+    }
 
     await c.query('COMMIT');
 
     res.status(201).json({
-      payment:payment.rows[0],
-      total_amount:total,
-      total_paid:received+(d.status==='paid'?d.amount:0),
+      payment:payments[0],
+      payments,
+      allocations,
+      total_amount:totalPrice,
+      total_paid:totalReceived+(d.status==='paid'?amount:0),
       pending_amount:Math.max(
-        0,outstanding-(d.status==='paid'?d.amount:0)
+        0,totalOutstanding-(d.status==='paid'?amount:0)
       )
     });
   }catch(e){
@@ -1437,9 +1716,9 @@ r.post('/payments',...paymentAccess,authorize('admin','staff'),async(req,res,nex
   }finally{c.release();}
 });
 
-// Create a Razorpay link only for the outstanding balance
-// of the member's existing latest membership.
-r.post('/payments/link',...paymentAccess,authorize('admin','staff'),async(req,res,next)=>{
+// Create a Razorpay link only for an outstanding balance, allocated to
+// the oldest subscription with dues (old debt first, like cash payments).
+r.post('/payments/link',...paymentAccess,staff,async(req,res,next)=>{
   const c=await pool.connect();
 
   try{
@@ -1481,36 +1760,45 @@ r.post('/payments/link',...paymentAccess,authorize('admin','staff'),async(req,re
     if(!member.rowCount)
       throw Object.assign(new Error('Member not found'),{status:404});
 
-    const sub=await c.query(`
-      SELECT id,total_amount
-      FROM member_subscriptions
-      WHERE gym_id=$1 AND user_id=$2
-      ORDER BY created_at DESC
-      LIMIT 1
-      FOR UPDATE
+    const subs=await c.query(`
+      SELECT
+        ms.id,
+        ms.total_amount,
+        COALESCE(paid.total_paid,0) total_paid
+      FROM member_subscriptions ms
+      LEFT JOIN LATERAL(
+        SELECT COALESCE(SUM(total_amount),0) total_paid
+        FROM payments
+        WHERE gym_id=ms.gym_id
+          AND user_id=ms.user_id
+          AND subscription_id=ms.id
+          AND entry_type='payment'
+          AND status='paid'
+      ) paid ON TRUE
+      WHERE ms.gym_id=$1 AND ms.user_id=$2
+      ORDER BY ms.created_at ASC,ms.id ASC
+      FOR UPDATE OF ms
     `,[gym(req),d.member_id]);
 
-    if(!sub.rowCount)
+    if(!subs.rowCount)
       throw Object.assign(
         new Error('This member has no membership'),
         {status:400}
       );
 
-    const subscription=sub.rows[0];
-
-    const paid=await c.query(`
-      SELECT COALESCE(SUM(total_amount),0) total_paid
-      FROM payments
-      WHERE gym_id=$1
-        AND user_id=$2
-        AND subscription_id=$3
-        AND entry_type='payment'
-        AND status='paid'
-    `,[gym(req),d.member_id,subscription.id]);
-
-    const total=Number(subscription.total_amount);
-    const received=Number(paid.rows[0].total_paid);
-    const outstanding=Math.max(0,total-received);
+    const balances=subs.rows.map(row=>({
+      id:row.id,
+      total:Number(row.total_amount),
+      received:Number(row.total_paid),
+      outstanding:Math.max(
+        0,Number(row.total_amount)-Number(row.total_paid)
+      )
+    }));
+    const target=balances.find(b=>b.outstanding>0);
+    const subscription=target||balances[balances.length-1];
+    const total=balances.reduce((sum,b)=>sum+b.total,0);
+    const received=balances.reduce((sum,b)=>sum+b.received,0);
+    const outstanding=target?target.outstanding:0;
     const amount=Math.round(d.amount*100)/100;
 
     if(outstanding<=0)
@@ -1535,7 +1823,7 @@ r.post('/payments/link',...paymentAccess,authorize('admin','staff'),async(req,re
         ON p.id=po.payment_id AND p.gym_id=po.gym_id
       WHERE po.gym_id=$1
         AND p.subscription_id=$2
-        AND po.status='pending'
+        AND po.status IN ('created','pending')
         AND p.status='pending'
       LIMIT 1
     `,[gym(req),subscription.id]);
@@ -1545,6 +1833,8 @@ r.post('/payments/link',...paymentAccess,authorize('admin','staff'),async(req,re
         new Error('A payment link is already pending for this membership. Wait until it is paid or expires before creating another.'),
         {status:409}
       );
+
+    const paymentId=crypto.randomUUID();
 
     const resp=await fetch(
       'https://api.razorpay.com/v1/payment_links',
@@ -1567,6 +1857,11 @@ r.post('/payments/link',...paymentAccess,authorize('admin','staff'),async(req,re
           },
           notify:{sms:false,email:false},
           reminder_enable:true,
+          reference_id:paymentId,
+          notes:{
+            ironpulse_payment_id:paymentId,
+            ironpulse_gym_id:gym(req)
+          },
           expire_by:Math.floor(Date.now()/1000)+86400
         })
       }
@@ -1582,12 +1877,12 @@ r.post('/payments/link',...paymentAccess,authorize('admin','staff'),async(req,re
 
     const p=(await c.query(`
       INSERT INTO payments(
-        gym_id,invoice_number,user_id,subscription_id,
+        id,gym_id,invoice_number,user_id,subscription_id,
         amount,total_amount,payment_method,status,paid_at,
         description,entry_type,recorded_by
       )
       VALUES(
-        $1,$2,$3,$4,$5,$5,'online','pending',NULL,
+        $8,$1,$2,$3,$4,$5,$5,'online','pending',NULL,
         $6,'payment',$7
       )
       RETURNING id
@@ -1598,7 +1893,8 @@ r.post('/payments/link',...paymentAccess,authorize('admin','staff'),async(req,re
       subscription.id,
       amount,
       d.description||'Online membership payment',
-      req.user.id
+      req.user.id,
+      paymentId
     ])).rows[0];
 
     await c.query(`
@@ -1656,7 +1952,7 @@ r.post('/payments/link',...paymentAccess,authorize('admin','staff'),async(req,re
       amount,
       total_amount:total,
       total_paid:received,
-      pending_amount:outstanding,
+      pending_amount:balances.reduce((sum,b)=>sum+b.outstanding,0),
       whatsapp_sent:whatsappSent
     });
 
@@ -1667,8 +1963,11 @@ r.post('/payments/link',...paymentAccess,authorize('admin','staff'),async(req,re
 });
 
 // Mark an existing pending payment as paid.
-// Does not create a new payment or membership.
-r.patch('/payments/:id/mark-paid',...paymentAccess,authorize('admin','staff'),async(req,res,next)=>{
+// A normal pending invoice simply flips to paid (it is the receipt).
+// A pending *balance* row (left after a partial payment) is not a
+// receipt, so settling it inserts a new paid receipt row and marks the
+// balance settled; revenue only ever counts receipt rows.
+r.patch('/payments/:id/mark-paid',...paymentAccess,staff,async(req,res,next)=>{
   const c=await pool.connect();
 
   try{
@@ -1685,7 +1984,7 @@ r.patch('/payments/:id/mark-paid',...paymentAccess,authorize('admin','staff'),as
       FROM payments
       WHERE id=$1 AND gym_id=$2
         AND status='pending'
-        AND entry_type='payment'
+        AND entry_type IN ('payment','balance')
       FOR UPDATE
     `,[req.params.id,gym(req)]);
 
@@ -1731,6 +2030,34 @@ r.patch('/payments/:id/mark-paid',...paymentAccess,authorize('admin','staff'),as
         );
     }
 
+    // Duplicate-collection guard: cancel any live Razorpay link for this
+    // invoice first, or reject so the member cannot pay twice. Runs after
+    // balance validation so a rejected request leaves the link untouched.
+    await cancelLivePaymentLinks(c,gym(req),payment.id);
+
+    let receipt=null;
+    if(payment.entry_type==='balance'){
+      receipt=(await c.query(`
+        INSERT INTO payments(
+          gym_id,invoice_number,user_id,subscription_id,trial_visitor_id,
+          amount,total_amount,payment_method,status,paid_at,
+          description,entry_type,recorded_by
+        )
+        VALUES($1,$2,$3,$4,$5,$6,$6,$7,'paid',NOW(),$8,'payment',$9)
+        RETURNING *
+      `,[
+        gym(req),
+        invoiceNumber(),
+        payment.user_id,
+        payment.subscription_id,
+        payment.trial_visitor_id,
+        payment.total_amount,
+        d.payment_method,
+        `Balance payment against invoice ${payment.invoice_number}`,
+        req.user.id
+      ])).rows[0];
+    }
+
     const updated=await c.query(`
       UPDATE payments
       SET status='paid',
@@ -1748,12 +2075,13 @@ r.patch('/payments/:id/mark-paid',...paymentAccess,authorize('admin','staff'),as
 
     await c.query(`
       UPDATE payment_orders
-      SET status='paid'
+      SET status='cancelled'
       WHERE payment_id=$1 AND gym_id=$2
+        AND status IN ('created','pending')
     `,[payment.id,gym(req)]);
 
     await c.query('COMMIT');
-    res.json({payment:updated.rows[0]});
+    res.json({payment:receipt||updated.rows[0],receipt,outstanding:updated.rows[0]});
 
   }catch(e){
     await c.query('ROLLBACK').catch(()=>{});
@@ -1761,11 +2089,14 @@ r.patch('/payments/:id/mark-paid',...paymentAccess,authorize('admin','staff'),as
   }finally{c.release();}
 });
 
-// Record a partial payment against an existing pending invoice.
-// Preserves original membership price, creates an immutable payment record,
-// never creates duplicate memberships, prevents payment above outstanding balance,
-// and ensures gym data isolation.
-r.post('/payments/:id/partial',...paymentAccess,authorize('admin','staff'),async(req,res,next)=>{
+// Record a partial payment against an existing pending invoice/balance.
+// Accounting: the amount received becomes a NEW paid receipt row
+// (entry_type='payment', the only rows counted as revenue). The original
+// invoice row becomes the remaining-balance row (entry_type='balance',
+// reduced amount, 'pending' until settled, then 'paid' at zero) so it can
+// never be double-counted as revenue. Original membership price is
+// preserved on the subscription; no duplicate membership is created.
+r.post('/payments/:id/partial',...paymentAccess,staff,async(req,res,next)=>{
   const c=await pool.connect();
   try{
     const d=z.object({
@@ -1778,7 +2109,8 @@ r.post('/payments/:id/partial',...paymentAccess,authorize('admin','staff'),async
     // 1. Lock and retrieve the pending invoice scoped to the authenticated gym
     const q=await c.query(
       `SELECT * FROM payments
-       WHERE id=$1 AND gym_id=$2 AND status='pending' AND entry_type='payment'
+       WHERE id=$1 AND gym_id=$2 AND status='pending'
+         AND entry_type IN ('payment','balance')
        FOR UPDATE`,
       [req.params.id,gym(req)]
     );
@@ -1828,6 +2160,11 @@ r.post('/payments/:id/partial',...paymentAccess,authorize('admin','staff'),async
       }
     }
 
+    // Duplicate-collection guard: cancel any live Razorpay link for this
+    // invoice first, or reject so the member cannot pay twice. Runs after
+    // amount validation so a rejected payment leaves the link untouched.
+    await cancelLivePaymentLinks(c,gym(req),invoice.id);
+
     const remaining=Number((invoiceOutstanding-d.amount).toFixed(2));
 
     // 3. Insert immutable receipt for the actual received payment transaction
@@ -1852,11 +2189,14 @@ r.post('/payments/:id/partial',...paymentAccess,authorize('admin','staff'),async
       ]
     );
 
-    // 4. Update the pending invoice balance; if fully satisfied (remaining === 0), mark as paid
+    // 4. The original row becomes the remaining-balance row. It is
+    // entry_type='balance' so it never counts as revenue, even once
+    // settled at zero; receipts above are the only revenue rows.
     const updated=await c.query(
       `UPDATE payments
        SET amount=$1::numeric,
            total_amount=$1::numeric,
+           entry_type='balance',
            status=CASE WHEN $1::numeric=0 THEN 'paid' ELSE 'pending' END,
            paid_at=CASE WHEN $1::numeric=0 THEN NOW() ELSE NULL END,
            recorded_by=CASE WHEN $1::numeric=0 THEN $4 ELSE recorded_by END
@@ -1865,20 +2205,23 @@ r.post('/payments/:id/partial',...paymentAccess,authorize('admin','staff'),async
       [remaining,invoice.id,gym(req),req.user.id]
     );
 
-    // 5. If this invoice had an associated Razorpay order and is now fully settled, mark payment_orders paid
-    if(remaining===0){
-      await c.query(
-        `UPDATE payment_orders SET status='paid' WHERE payment_id=$1 AND gym_id=$2`,
-        [invoice.id,gym(req)]
-      );
-    }
+    // 5. Any Razorpay order for this invoice was cancelled by the guard
+    // above (or never existed); make sure none is left live.
+    await c.query(
+      `UPDATE payment_orders SET status='cancelled'
+       WHERE payment_id=$1 AND gym_id=$2
+         AND status IN ('created','pending')`,
+      [invoice.id,gym(req)]
+    );
 
     await c.query('COMMIT');
 
     res.status(201).json({
       message:remaining===0?'Payment completed successfully':'Partial payment recorded successfully',
       payment:received.rows[0],
-      outstanding:updated.rows[0]
+      receipt:received.rows[0],
+      outstanding:updated.rows[0],
+      remaining_amount:remaining
     });
   }catch(e){
     await c.query('ROLLBACK').catch(()=>{});
@@ -1907,15 +2250,32 @@ r.post('/payments/razorpay-webhook',async(req,res)=>{
 
     const ev=req.body;
     let providerOrderId=null;
+    let paymentId=null;
+    let paidAmountPaise=null;
 
-    if(ev.event==='payment_link.paid')
-      providerOrderId=ev.payload?.payment_link?.entity?.id;
+    if(ev.event==='payment_link.paid'){
+      const link=ev.payload?.payment_link?.entity;
+      const payment=ev.payload?.payment?.entity;
+      providerOrderId=link?.id||null;
+      // Links we create carry our payment id in reference_id/notes.
+      paymentId=link?.reference_id||
+        link?.notes?.ironpulse_payment_id||
+        payment?.notes?.ironpulse_payment_id||null;
+      paidAmountPaise=payment?.amount??link?.amount_paid??null;
+    }
 
-    if(ev.event==='payment.captured')
-      providerOrderId=ev.payload?.payment?.entity?.order_id;
+    if(ev.event==='payment.captured'){
+      const payment=ev.payload?.payment?.entity;
+      // Stored provider_order_id is the payment-link id, so a captured
+      // payment usually cannot match by order_id alone; our payment id
+      // in notes (set at link creation) is the reliable match.
+      providerOrderId=payment?.order_id||null;
+      paymentId=payment?.notes?.ironpulse_payment_id||null;
+      paidAmountPaise=payment?.amount??null;
+    }
 
-    if(providerOrderId)
-      await reconcilePayment(g,providerOrderId);
+    if(providerOrderId||paymentId)
+      await reconcilePayment(g,{providerOrderId,paymentId,paidAmountPaise});
 
     res.json({received:true});
   }catch(e){
@@ -1924,7 +2284,7 @@ r.post('/payments/razorpay-webhook',async(req,res)=>{
   }
 });
 // Expenses and trial visitors.
-r.get('/finance/expenses',auth,async(req,res,next)=>{
+r.get('/finance/expenses',auth,staff,async(req,res,next)=>{
   try{
     const q=await query(`
       SELECT *
@@ -1938,7 +2298,7 @@ r.get('/finance/expenses',auth,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.post('/finance/expenses',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.post('/finance/expenses',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({
       category:z.string().min(2),
@@ -1963,7 +2323,7 @@ r.post('/finance/expenses',auth,authorize('admin','staff'),async(req,res,next)=>
   }catch(e){next(e);}
 });
 
-r.get('/trials',auth,async(req,res,next)=>{
+r.get('/trials',auth,staff,async(req,res,next)=>{
   try{
     res.json({
       trials:(await query(`
@@ -1978,7 +2338,7 @@ r.get('/trials',auth,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.patch('/trials/:id',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.patch('/trials/:id',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({whatsapp_opt_in:z.boolean()}).parse(req.body);
 
@@ -2000,7 +2360,7 @@ r.patch('/trials/:id',auth,authorize('admin','staff'),async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.post('/trials',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.post('/trials',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({
       full_name:z.string().min(2),
@@ -2273,7 +2633,7 @@ r.post('/public/:slug/verify-checkin',async(req,res,next)=>{
 });
 
 // Trainer and equipment CRUD.
-r.get('/trainers',auth,async(req,res,next)=>{
+r.get('/trainers',auth,staff,async(req,res,next)=>{
   try{
     res.json({
       trainers:(await query(`
@@ -2286,7 +2646,7 @@ r.get('/trainers',auth,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.post('/trainers',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.post('/trainers',auth,staff,async(req,res,next)=>{
   const c=await pool.connect();
 
   try{
@@ -2344,7 +2704,7 @@ r.post('/trainers',auth,authorize('admin','staff'),async(req,res,next)=>{
   }finally{c.release();}
 });
 
-r.get('/equipment',auth,async(req,res,next)=>{
+r.get('/equipment',auth,staff,async(req,res,next)=>{
   try{
     res.json({
       equipment:(await query(
@@ -2355,7 +2715,7 @@ r.get('/equipment',auth,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.post('/equipment',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.post('/equipment',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({
       asset_code:z.string().min(2),
@@ -2380,7 +2740,7 @@ r.post('/equipment',auth,authorize('admin','staff'),async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.patch('/equipment/:id',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.patch('/equipment/:id',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({
       status:z.enum([
@@ -2436,7 +2796,7 @@ r.get('/classes',auth,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.post('/classes',auth,authorize('admin','staff'),async(req,res,next)=>{
+r.post('/classes',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({
       title:z.string().min(2),
