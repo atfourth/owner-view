@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Users, DollarSign, UserCheck, Wallet, AlertTriangle } from 'lucide-react';
+import { Users, DollarSign, AlertCircle, Wallet, AlertTriangle } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import StatCard from '../components/StatCard';
@@ -28,9 +28,9 @@ export default function DashboardPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-white">Welcome back, {user?.full_name}</h1>
+        <h1 className="text-2xl font-bold text-white">Welcome back{user?.full_name ? `, ${user.full_name}` : ''}</h1>
         <p className="text-sm text-slate-400 mt-1">
-          Live facility overview, member activity, and revenue performance
+          {user?.gym_name ? `${user.gym_name} · ` : ''}Live overview of members, dues and revenue
         </p>
       </div>
 
@@ -51,10 +51,10 @@ export default function DashboardPage() {
           accent="emerald"
         />
         <StatCard
-          title="Currently In Gym"
-          value={kpis.currentlyInGym ?? 0}
-          subtitle={`${kpis.todayCheckins ?? 0} total check-ins today`}
-          icon={UserCheck}
+          title="Pending Dues"
+          value={`₹${Number(kpis.pendingAmount || 0).toLocaleString('en-IN')}`}
+          subtitle={kpis.pendingBalanceCount ? `${kpis.pendingBalanceCount} member${kpis.pendingBalanceCount === 1 ? '' : 's'} with outstanding balance` : 'No outstanding balances'}
+          icon={AlertCircle}
           accent="sky"
         />
         <StatCard
@@ -66,36 +66,7 @@ export default function DashboardPage() {
         />
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Recent Check-ins */}
-        <div className="card p-5">
-          <h2 className="text-base font-semibold text-white mb-4">Recent Floor Check-Ins</h2>
-          <div className="space-y-3">
-            {(data?.recentCheckins || []).map((c) => (
-              <div
-                key={c.id}
-                className="flex items-center justify-between py-2 border-b border-slate-800/80 last:border-0"
-              >
-                <div>
-                  <p className="text-sm font-medium text-white">{c.full_name}</p>
-                  <p className="text-xs text-slate-400">
-                    {c.member_code} &bull; via {c.check_in_method.replace('_', ' ')}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <StatusBadge status={c.check_out_time ? 'completed' : 'active'} />
-                  <p className="text-xs text-slate-400 mt-1">
-                    {new Date(c.check_in_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </p>
-                </div>
-              </div>
-            ))}
-            {(!data?.recentCheckins || data.recentCheckins.length === 0) && (
-              <p className="text-sm text-slate-500">No recent check-ins recorded.</p>
-            )}
-          </div>
-        </div>
-
+      <div className="grid grid-cols-1 gap-6">
         {/* Expiring Soon */}
         <div className="card p-5">
           <div className="flex items-center gap-2 mb-4">
