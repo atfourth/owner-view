@@ -40,10 +40,10 @@ export default function Layout() {
         to={to}
         onClick={() => setMobile(false)}
         className={({ isActive }) =>
-          `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-200 ${
+          `relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-all duration-200 ${
             isActive
-              ? 'bg-emerald-50 text-emerald-800'
-              : 'text-slate-600 hover:bg-slate-50 hover:text-emerald-700'
+              ? 'bg-emerald-50 font-semibold text-emerald-800 before:absolute before:left-0 before:top-1/2 before:h-5 before:w-[3px] before:-translate-y-1/2 before:rounded-full before:bg-emerald-600'
+              : 'font-medium text-slate-600 hover:bg-slate-50 hover:text-emerald-800'
           }`
         }
       >
@@ -54,7 +54,7 @@ export default function Layout() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen text-slate-900">
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-slate-200 bg-white lg:flex">
         <div className="flex h-16 items-center border-b px-6">
           {user?.gym_name ? (
