@@ -1084,14 +1084,16 @@ r.patch('/plans/:id',auth,admin,async(req,res,next)=>{
       description:z.string().optional(),
       duration_days:z.coerce.number().int().positive().optional(),
       price:z.coerce.number().nonnegative().optional(),
+      features:z.array(z.string()).optional(),
       is_active:z.boolean().optional()
     }).parse(req.body);
 
+    if(d.features)d.features=JSON.stringify(d.features);
     const keys=Object.keys(d);
     if(!keys.length)return res.status(400).json({message:'No updates'});
 
     const vals=keys.map(k=>d[k]);
-    const set=keys.map((k,i)=>`${k}=$${i+1}`).join(',');
+    const set=keys.map((k,i)=>k==='features'?`features=$${i+1}::jsonb`:`${k}=$${i+1}`).join(',');
 
     const q=await query(`
       UPDATE membership_plans
