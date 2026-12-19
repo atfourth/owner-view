@@ -1,0 +1,83 @@
+// Minimal dependency-free PDF payment receipt (A5-ish, print friendly).
+// Helvetica has no rupee glyph, so amounts use "Rs." formatting.
+
+function esc(s) {
+  return String(s ?? '')
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
+}
+
+export function inr(n) {
+  return `Rs. ${Number(n || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function buildReceiptPdf(r) {
+  const lines = [];
+  const text = (x, y, size, str, bold = false) =>
+    lines.push(`BT /${bold ? 'F2' : 'F1'} ${size} Tf ${x} ${y} Td (${esc(str)}) Tj ET`);
+  const rule = (y) => lines.push(`0.85 g 40 ${y} 515 0.7 re f 0 g`);
+
+  text(40, 770, 20, r.gymName, true);
+  if (r.gymContact) text(40, 752, 10, r.gymContact);
+  text(430, 770, 13, 'PAYMENT RECEIPT', true);
+  rule(738);
+
+  text(40, 716, 10, `Receipt No: ${r.receiptNumber}`);
+  text(330, 716, 10, `Date: ${r.paymentDate}`);
+  text(40, 698, 10, `Member: ${r.memberName}`, true);
+  if (r.memberPhone) text(330, 698, 10, `Phone: ${r.memberPhone}`);
+  if (r.planName) text(40, 680, 10, `Membership plan: ${r.planName}`);
+  rule(664);
+
+  const rows = [
+    ['Total membership amount', inr(r.totalAmount)],
+    ['Previously paid', inr(r.previouslyPaid)],
+    ['Amount received now', inr(r.amountReceived)],
+    ['Remaining balance', inr(r.remainingBalance)],
+  ];
+  let y = 640;
+  for (const [label, value] of rows) {
+    const bold = label === 'Amount received now';
+    text(40, y, 11, label, bold);
+    text(430, y, 11, value, bold);
+    y -= 22;
+  }
+  rule(y + 8);
+  y -= 16;
+  text(40, y, 10, `Payment method: ${String(r.method || 'cash').replace('_', ' ')}`);
+  if (r.reference) {
+    y -= 18;
+    text(40, y, 10, `Reference: ${r.reference}`);
+  }
+  y -= 34;
+  text(40, y, 10, 'Thank you for your payment.', true);
+  y -= 16;
+  text(40, y, 8, 'This receipt records a payment received directly by the gym and confirmed by the gym owner.');
+
+  const content = lines.join('\n');
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>',
+    `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
+  ];
+
+  let pdf = '%PDF-1.4\n';
+  const offsets = [];
+  objects.forEach((body, i) => {
+    offsets.push(Buffer.byteLength(pdf));
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xrefAt = Buffer.byteLength(pdf);
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const off of offsets) pdf += `${String(off).padStart(10, '0')} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`;
+  return Buffer.from(pdf, 'utf8');
+}
