@@ -299,16 +299,25 @@ export default function MembersPage() {
                         Assign / Renew
                       </button>
                       {m.status === 'active' ? (
-                        <button onClick={() => handleStatusToggle(m, 'frozen')} className="btn-action btn-action-subtle col-span-2 w-full">
+                        <button onClick={() => handleStatusToggle(m, 'frozen')} className="btn-action btn-action-subtle w-full">
                           <Snowflake className="w-3.5 h-3.5" />
                           Freeze
                         </button>
                       ) : (
-                        <button onClick={() => handleStatusToggle(m, 'active')} className="btn-action btn-action-subtle col-span-2 w-full">
+                        <button onClick={() => handleStatusToggle(m, 'active')} className="btn-action btn-action-subtle w-full">
                           <Play className="w-3.5 h-3.5" />
                           Activate
                         </button>
                       )}
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`Remove ${m.full_name} from the directory? Payment history is preserved.`))
+                            handleStatusToggle(m, 'inactive');
+                        }}
+                        className="btn-action btn-action-subtle w-full hover:!border-rose-300 hover:!bg-rose-50 hover:!text-rose-700"
+                      >
+                        Remove
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -366,9 +375,19 @@ export default function MembersPage() {
                     {row.invoice_number} · {row.paid_at ? new Date(row.paid_at).toLocaleDateString() : '—'} · {(row.payment_method || '').replace('_', ' ')}
                   </p>
                 </div>
-                <div className="text-right">
-                  <p className="font-semibold">₹{Number(row.total_amount).toLocaleString('en-IN')}</p>
-                  <StatusBadge status={row.status} />
+                <div className="flex items-center gap-3">
+                  <div className="text-right">
+                    <p className="font-semibold">₹{Number(row.total_amount).toLocaleString('en-IN')}</p>
+                    <StatusBadge status={row.status} />
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-action btn-action-neutral"
+                    title="Download PDF receipt"
+                    onClick={() => api.downloadReceipt(row.id).catch((e) => setError(e.message))}
+                  >
+                    Receipt PDF
+                  </button>
                 </div>
               </div>
             ));
