@@ -7,6 +7,8 @@ import {pool,query} from '../config/db.js';
 import {env} from '../config/env.js';
 import {authenticate,authorize} from '../middleware/auth.js';
 import {encrypt,decrypt,hash,safeEqual} from '../lib/security.js';
+import {queuePaymentConfirmation,whatsappConfig} from '../lib/whatsapp.js';
+import {buildReceiptPdf} from '../lib/receiptPdf.js';
 
 const r=Router();
 const auth=authenticate;
@@ -984,13 +986,17 @@ r.put('/integrations/:provider',auth,admin,async(req,res,next)=>{
     if(provider==='whatsapp'){
       d=z.object({
         phoneNumberId:z.string().min(3),
+        businessAccountId:z.string().optional().default(''),
         accessToken:z.string().min(10),
         apiVersion:z.string().default('v22.0'),
         language:z.string().default('en'),
         renewalTemplate:z.string().min(2),
         trialTemplate:z.string().min(2),
-        otpTemplate:z.string().min(2),
-        paymentLinkTemplate:z.string().optional().default('payment_link')
+        paymentTemplate:z.string().optional().default('payment_confirmation'),
+        otpTemplate:z.string().optional().default(''),
+        paymentLinkTemplate:z.string().optional().default('payment_link'),
+        webhookVerifyToken:z.string().optional().default(''),
+        appSecret:z.string().optional().default('')
       }).parse(req.body);
     }else if(provider==='razorpay'){
       d=z.object({
@@ -1153,19 +1159,29 @@ r.post('/members',auth,staff,async(req,res,next)=>{
     `,[gym(req),memberCode(),d.full_name,email,await bcrypt.hash(tempPassword,12),phoneValue(d.phone),d.whatsapp_opt_in])).rows[0];
 
     let subscription=null;
+    let initialPaymentId=null;
     if(plan){
       subscription=(await c.query(`
         INSERT INTO member_subscriptions(gym_id,user_id,plan_id,start_date,end_date,status,total_amount)
         VALUES($1,$2,$3,CURRENT_DATE,CURRENT_DATE+($4-1),'active',$5) RETURNING *
       `,[gym(req),member.id,plan.id,plan.duration_days,plan.price])).rows[0];
       if(d.amount_paid>0){
-        await c.query(`
+        const pay=(await c.query(`
           INSERT INTO payments(gym_id,invoice_number,user_id,subscription_id,amount,total_amount,payment_method,status,paid_at,description,entry_type,recorded_by)
           VALUES($1,$2,$3,$4,$5,$5,$6,'paid',NOW(),$7,'payment',$8)
-        `,[gym(req),invoiceNumber(),member.id,subscription.id,d.amount_paid,d.payment_method,`${plan.name} membership payment`,req.user.id]);
+          RETURNING id
+        `,[gym(req),invoiceNumber(),member.id,subscription.id,d.amount_paid,d.payment_method,`${plan.name} membership payment`,req.user.id])).rows[0];
+        initialPaymentId=pay.id;
       }
     }
     await c.query('COMMIT');
+    if(initialPaymentId&&plan){
+      await queuePaymentConfirmation({
+        gymId:gym(req),paymentId:initialPaymentId,memberId:member.id,
+        amount:d.amount_paid,method:d.payment_method,
+        remainingBalance:Number(plan.price)-d.amount_paid
+      });
+    }
     res.status(201).json({member,subscription,total_amount:plan?Number(plan.price):0,amount_paid:d.amount_paid,pending_amount:plan?Number(plan.price)-d.amount_paid:0});
   }catch(e){await c.query('ROLLBACK').catch(()=>{});next(e);}
   finally{c.release();}
@@ -1178,7 +1194,8 @@ r.patch('/members/:id',auth,staff,async(req,res,next)=>{
       full_name:z.string().trim().min(2).max(160).optional(),
       email:z.string().trim().email().nullable().optional(),
       phone:z.string().trim().min(7).max(30).optional(),
-      whatsapp_opt_in:z.boolean().optional()
+      whatsapp_opt_in:z.boolean().optional(),
+      status:z.enum(['active','frozen','inactive']).optional()
     }).parse(req.body);
     if(!Object.keys(d).length)return res.status(400).json({message:'No updates supplied'});
     if(d.email)d.email=d.email.toLowerCase();
@@ -1264,6 +1281,7 @@ r.get('/members',auth,staff,async(req,res,next)=>{
       ) bal ON TRUE
       WHERE u.gym_id=$1
         AND u.role='member'
+        AND ($3='inactive' OR u.status<>'inactive')
         AND (
           $2='' OR u.full_name ILIKE '%'||$2||'%'
           OR u.phone ILIKE '%'||$2||'%'
@@ -1359,22 +1377,44 @@ r.post('/members/:id/subscriptions',auth,staff,async(req,res,next)=>{
       [req.params.id,gym(req)]
     );
 
+    let initialPaymentId=null;
     if(d.amount_paid>0){
-      await c.query(`
+      const pay=(await c.query(`
         INSERT INTO payments(
           gym_id,invoice_number,user_id,subscription_id,
           amount,total_amount,payment_method,status,paid_at,
           description,entry_type,recorded_by
         )
         VALUES($1,$2,$3,$4,$5,$5,$6,'paid',NOW(),$7,'payment',$8)
+        RETURNING id
       `,[
         gym(req),invoiceNumber(),req.params.id,sub.id,
         d.amount_paid,d.payment_method,
         `${plan.name} membership payment`,req.user.id
-      ]);
+      ])).rows[0];
+      initialPaymentId=pay.id;
     }
 
     await c.query('COMMIT');
+
+    if(initialPaymentId){
+      // Remaining balance across all of the member's memberships.
+      const bal=await query(`
+        SELECT COALESCE(SUM(GREATEST(ms.total_amount-COALESCE(p.paid,0),0)),0) due
+        FROM member_subscriptions ms
+        LEFT JOIN (
+          SELECT subscription_id,SUM(total_amount) paid FROM payments
+          WHERE gym_id=$1 AND entry_type='payment' AND status='paid'
+          GROUP BY subscription_id
+        ) p ON p.subscription_id=ms.id
+        WHERE ms.gym_id=$1 AND ms.user_id=$2
+      `,[gym(req),req.params.id]).catch(()=>({rows:[{due:price-d.amount_paid}]}));
+      await queuePaymentConfirmation({
+        gymId:gym(req),paymentId:initialPaymentId,memberId:req.params.id,
+        amount:d.amount_paid,method:d.payment_method,
+        remainingBalance:Number(bal.rows[0].due)
+      });
+    }
 
     res.status(201).json({
       subscription:sub,
@@ -1730,6 +1770,18 @@ r.post('/payments',...paymentAccess,staff,async(req,res,next)=>{
 
     await c.query('COMMIT');
 
+    if(d.status==='paid'&&payments.length){
+      await queuePaymentConfirmation({
+        gymId:gym(req),
+        paymentId:payments[0].id,
+        memberId:d.member_id,
+        amount,
+        method:d.payment_method,
+        paymentDate:d.payment_date||undefined,
+        remainingBalance:Math.max(0,totalOutstanding-amount)
+      });
+    }
+
     res.status(201).json({
       payment:payments[0],
       payments,
@@ -1744,6 +1796,128 @@ r.post('/payments',...paymentAccess,staff,async(req,res,next)=>{
     await c.query('ROLLBACK').catch(()=>{});
     next(e);
   }finally{c.release();}
+});
+
+// Downloadable PDF receipt for one recorded payment. Gym-scoped:
+// another gym's payment id returns 404, never the file.
+r.get('/payments/:id/receipt.pdf',...paymentAccess,staff,async(req,res,next)=>{
+  try{
+    const q=await query(`
+      SELECT p.*,u.full_name member_name,u.phone member_phone,
+             mp.name plan_name,ms.total_amount subscription_total,
+             g.name gym_name,
+             (SELECT COALESCE(SUM(p2.total_amount),0) FROM payments p2
+              WHERE p2.gym_id=p.gym_id AND p2.subscription_id=p.subscription_id
+                AND p2.entry_type='payment' AND p2.status='paid'
+                AND (p2.paid_at<p.paid_at OR (p2.paid_at=p.paid_at AND p2.created_at<p.created_at))
+             ) previously_paid
+      FROM payments p
+      JOIN gyms g ON g.id=p.gym_id
+      LEFT JOIN users u ON u.id=p.user_id AND u.gym_id=p.gym_id
+      LEFT JOIN member_subscriptions ms ON ms.id=p.subscription_id AND ms.gym_id=p.gym_id
+      LEFT JOIN membership_plans mp ON mp.id=ms.plan_id AND mp.gym_id=p.gym_id
+      WHERE p.id=$1 AND p.gym_id=$2 AND p.entry_type='payment' AND p.status='paid'
+    `,[req.params.id,gym(req)]);
+    if(!q.rowCount)return res.status(404).json({message:'Payment not found'});
+    const p=q.rows[0];
+    const settings=(await query('SELECT settings FROM gym_settings WHERE gym_id=$1',[gym(req)]))
+      .rows[0]?.settings||{};
+    const total=Number(p.subscription_total||p.total_amount);
+    const previouslyPaid=Number(p.previously_paid||0);
+    const received=Number(p.total_amount);
+    const refMatch=String(p.description||'').match(/\(Ref: ([^)]+)\)/);
+    const pdf=buildReceiptPdf({
+      gymName:p.gym_name,
+      gymContact:[settings.phone,settings.email].filter(Boolean).join(' · '),
+      receiptNumber:p.invoice_number,
+      memberName:p.member_name||'Member',
+      memberPhone:p.member_phone||'',
+      planName:p.plan_name||'',
+      paymentDate:p.paid_at?new Date(p.paid_at).toLocaleDateString('en-IN'):'',
+      totalAmount:total,
+      previouslyPaid,
+      amountReceived:received,
+      remainingBalance:Math.max(0,total-previouslyPaid-received),
+      method:p.payment_method,
+      reference:refMatch?refMatch[1]:''
+    });
+    res.setHeader('Content-Type','application/pdf');
+    res.setHeader('Content-Disposition',`attachment; filename="receipt-${p.invoice_number}.pdf"`);
+    res.send(pdf);
+  }catch(e){next(e);}
+});
+
+// Validate the gym's WhatsApp credentials against Meta without sending
+// a message: reads the phone-number node with the stored token.
+r.post('/integrations/whatsapp/validate',auth,admin,async(req,res,next)=>{
+  try{
+    const cfg=await whatsappConfig(gym(req));
+    if(!cfg)return res.status(409).json({message:'WhatsApp is not configured or the module is disabled'});
+    const resp=await fetch(
+      `https://graph.facebook.com/${cfg.apiVersion||'v22.0'}/${cfg.phoneNumberId}?fields=display_phone_number,verified_name,quality_rating`,
+      {headers:{Authorization:`Bearer ${cfg.accessToken}`}}
+    );
+    const data=await resp.json().catch(()=>({}));
+    if(!resp.ok)
+      return res.status(502).json({message:data.error?.message||'Meta rejected these credentials'});
+    res.json({ok:true,display_phone_number:data.display_phone_number||null,verified_name:data.verified_name||null,quality_rating:data.quality_rating||null});
+  }catch(e){next(e);}
+});
+
+// Meta WhatsApp webhook: verification handshake + delivery statuses.
+// Each gym configures its own verify token (and optional app secret);
+// status updates are matched by provider message id.
+async function whatsappConfigs(){
+  const q=await query(
+    "SELECT gym_id,config_encrypted FROM gym_integrations WHERE provider='whatsapp' AND enabled=true"
+  );
+  return q.rows.map(row=>{
+    try{return {gymId:row.gym_id,cfg:decrypt(row.config_encrypted)};}
+    catch{return null;}
+  }).filter(Boolean);
+}
+
+r.get('/whatsapp/webhook',async(req,res)=>{
+  const mode=req.query['hub.mode'];
+  const token=req.query['hub.verify_token'];
+  const challenge=req.query['hub.challenge'];
+  if(mode!=='subscribe'||!token)return res.sendStatus(403);
+  const configs=await whatsappConfigs().catch(()=>[]);
+  const match=configs.some(({cfg})=>cfg.webhookVerifyToken&&safeEqual(cfg.webhookVerifyToken,token));
+  if(!match)return res.sendStatus(403);
+  res.status(200).send(String(challenge||''));
+});
+
+r.post('/whatsapp/webhook',async(req,res)=>{
+  try{
+    const configs=await whatsappConfigs().catch(()=>[]);
+    const signature=req.headers['x-hub-signature-256'];
+    const secrets=configs.map(({cfg})=>cfg.appSecret).filter(Boolean);
+    if(secrets.length&&req.rawBody){
+      const valid=secrets.some(secret=>{
+        const expected='sha256='+crypto.createHmac('sha256',secret).update(req.rawBody).digest('hex');
+        return safeEqual(expected,signature||'');
+      });
+      if(!valid)return res.sendStatus(403);
+    }
+    const statuses=[];
+    for(const entry of req.body?.entry||[])
+      for(const change of entry.changes||[])
+        for(const st of change.value?.statuses||[])statuses.push(st);
+    for(const st of statuses){
+      await query(
+        `UPDATE notification_logs
+         SET delivery_status=$2,
+             status=CASE WHEN $2='failed' THEN 'failed' ELSE status END,
+             error=CASE WHEN $2='failed' THEN $3 ELSE error END
+         WHERE provider_message_id=$1`,
+        [st.id,st.status,st.errors?.[0]?.title||null]
+      ).catch(()=>{});
+    }
+    res.sendStatus(200);
+  }catch{
+    res.sendStatus(200); // never make Meta retry-storm on our bug
+  }
 });
 
 // Create a Razorpay link only for an outstanding balance, allocated to
@@ -2732,6 +2906,54 @@ r.post('/trainers',auth,staff,async(req,res,next)=>{
     await c.query('ROLLBACK').catch(()=>{});
     next(e);
   }finally{c.release();}
+});
+
+r.patch('/trainers/:id',auth,staff,async(req,res,next)=>{
+  const c=await pool.connect();
+  try{
+    const d=z.object({
+      full_name:z.string().min(2).optional(),
+      phone:z.string().min(7).optional(),
+      specialty:z.string().min(2).optional(),
+      experience_years:z.coerce.number().int().min(0).optional(),
+      hourly_rate:z.coerce.number().nonnegative().optional(),
+      certifications:z.array(z.string()).optional(),
+      bio:z.string().optional()
+    }).parse(req.body);
+    if(!Object.keys(d).length)return res.status(400).json({message:'No updates supplied'});
+    await c.query('BEGIN');
+    const t=await c.query(
+      'SELECT id,user_id FROM trainers WHERE id=$1 AND gym_id=$2 FOR UPDATE',
+      [req.params.id,gym(req)]
+    );
+    if(!t.rowCount)throw Object.assign(new Error('Trainer not found'),{status:404});
+    const userFields={};
+    if(d.full_name)userFields.full_name=d.full_name;
+    if(d.phone)userFields.phone=phoneValue(d.phone);
+    if(Object.keys(userFields).length){
+      const keys=Object.keys(userFields);
+      await c.query(
+        `UPDATE users SET ${keys.map((k,i)=>`${k}=$${i+1}`).join(',')},updated_at=NOW()
+         WHERE id=$${keys.length+1} AND gym_id=$${keys.length+2}`,
+        [...keys.map(k=>userFields[k]),t.rows[0].user_id,gym(req)]
+      );
+    }
+    const trainerFields={};
+    for(const k of ['specialty','experience_years','hourly_rate','certifications','bio'])
+      if(d[k]!==undefined)trainerFields[k]=d[k];
+    let trainer=t.rows[0];
+    if(Object.keys(trainerFields).length){
+      const keys=Object.keys(trainerFields);
+      trainer=(await c.query(
+        `UPDATE trainers SET ${keys.map((k,i)=>`${k}=$${i+1}`).join(',')}
+         WHERE id=$${keys.length+1} AND gym_id=$${keys.length+2} RETURNING *`,
+        [...keys.map(k=>trainerFields[k]),req.params.id,gym(req)]
+      )).rows[0];
+    }
+    await c.query('COMMIT');
+    res.json({trainer});
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});next(e);}
+  finally{c.release();}
 });
 
 r.get('/equipment',auth,staff,async(req,res,next)=>{
