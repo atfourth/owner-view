@@ -1,11 +1,120 @@
-import {query} from '../config/db.js';
-import {decrypt} from '../lib/security.js';
-import crypto from 'crypto';
-async function config(g,provider){const module=provider==='razorpay'?'online_payments':'whatsapp';const m=await query('SELECT enabled FROM gym_modules WHERE gym_id=$1 AND module_key=$2',[g,module]);if(!m.rowCount||!m.rows[0].enabled)return null;const q=await query('SELECT config_encrypted,enabled FROM gym_integrations WHERE gym_id=$1 AND provider=$2',[g,provider]);return q.rowCount&&q.rows[0].enabled?decrypt(q.rows[0].config_encrypted):null;}
-async function send(g,cfg,phone,template,values){const resp=await fetch(`https://graph.facebook.com/${cfg.apiVersion||'v22.0'}/${cfg.phoneNumberId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${cfg.accessToken}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',to:String(phone).replace(/\D/g,''),type:'template',template:{name:template,language:{code:cfg.language||'en'},components:[{type:'body',parameters:values.map(v=>({type:'text',text:String(v)}))}]}})});const body=await resp.json();if(!resp.ok)throw new Error(body.error?.message||'WhatsApp send failed');return body.messages?.[0]?.id||null;}
-export async function runReminderCycle(){const gyms=await query("SELECT id,name FROM gyms WHERE status='active'");for(const gym of gyms.rows){try{const cfg=await config(gym.id,'whatsapp');if(!cfg)continue;const payCfg=await config(gym.id,'razorpay');const settings=(await query('SELECT settings FROM gym_settings WHERE gym_id=$1',[gym.id])).rows[0]?.settings||{};const days=Number(settings.reminder_days_before||1);
-const exp=await query(`SELECT ms.id,ms.end_date,u.id member_id,u.full_name,u.phone,u.whatsapp_opt_in,mp.name plan_name,mp.price plan_price FROM member_subscriptions ms JOIN users u ON u.id=ms.user_id AND u.gym_id=ms.gym_id JOIN membership_plans mp ON mp.id=ms.plan_id AND mp.gym_id=ms.gym_id WHERE ms.gym_id=$1 AND ms.status='active' AND ms.end_date BETWEEN CURRENT_DATE AND CURRENT_DATE+$2 AND u.phone IS NOT NULL AND u.whatsapp_opt_in=true AND NOT EXISTS(SELECT 1 FROM notification_logs n WHERE n.gym_id=ms.gym_id AND n.reference_id=ms.id AND n.kind='membership_renewal' AND (n.status='sent' OR n.sent_at>NOW()-INTERVAL '6 hours'))`,[gym.id,days]);
-for(const x of exp.rows){try{let payUrl='';if(payCfg){const existing=await query(`SELECT p.id FROM payments p JOIN payment_orders po ON po.payment_id=p.id AND po.gym_id=p.gym_id WHERE p.gym_id=$1 AND p.subscription_id=$2 AND p.status='pending' AND po.status IN ('created','pending') AND p.description LIKE '%renewal payment link%' LIMIT 1`,[gym.id,x.id]);if(existing.rowCount){console.log('Renewal link already pending for subscription',x.id,'- not creating a duplicate');}else{const paymentId=crypto.randomUUID();const resp=await fetch('https://api.razorpay.com/v1/payment_links',{method:'POST',headers:{Authorization:`Basic ${Buffer.from(`${payCfg.keyId}:${payCfg.keySecret}`).toString('base64')}`,'Content-Type':'application/json'},body:JSON.stringify({amount:Math.round(Number(x.plan_price)*100),currency:'INR',description:`${x.plan_name} membership renewal`,customer:{name:x.full_name,contact:x.phone},notify:{sms:false,email:false},reminder_enable:true,reference_id:paymentId,notes:{ironpulse_payment_id:paymentId,ironpulse_gym_id:gym.id},expire_by:Math.floor(Date.now()/1000)+7*86400})});const link=await resp.json();if(resp.ok){payUrl=link.short_url;const payment=(await query(`INSERT INTO payments(id,gym_id,invoice_number,user_id,subscription_id,amount,total_amount,payment_method,status,paid_at,description,entry_type) VALUES($7,$1,$2,$3,$4,$5,$5,'online','pending',NULL,$6,'payment') RETURNING id`,[gym.id,`INV-${Date.now()}-${Math.random().toString(36).slice(2,5)}`,x.member_id,x.id,x.plan_price,`${x.plan_name} renewal payment link [ironpulse:renewal]`,paymentId])).rows[0];await query('INSERT INTO payment_orders(gym_id,payment_id,provider_order_id,amount_paise) VALUES($1,$2,$3,$4)',[gym.id,payment.id,link.id,Math.round(Number(x.plan_price)*100)]);}else{console.error('Razorpay renewal link failed:',link.error?.description||'provider error');}}}const id=await send(gym.id,cfg,x.phone,cfg.renewalTemplate,[x.full_name,x.plan_name,x.end_date,payUrl||'Please contact your gym']);await query(`INSERT INTO notification_logs(gym_id,recipient,kind,reference_id,provider_message_id,status) VALUES($1,$2,'membership_renewal',$3,$4,'sent') ON CONFLICT(gym_id,kind,reference_id) DO UPDATE SET status='sent',provider_message_id=EXCLUDED.provider_message_id,error=NULL,sent_at=NOW()`,[gym.id,x.phone,x.id,id]);}catch(e){await query(`INSERT INTO notification_logs(gym_id,recipient,kind,reference_id,status,error) VALUES($1,$2,'membership_renewal',$3,'failed',$4) ON CONFLICT(gym_id,kind,reference_id) DO UPDATE SET status='failed',error=EXCLUDED.error,sent_at=NOW()`,[gym.id,x.phone,x.id,e.message]);}}
-const trials=await query(`SELECT tv.id,tv.full_name,tv.phone,tv.whatsapp_opt_in,mp.name plan_name,mp.price plan_price,tv.interested_plan_id FROM trial_visitors tv LEFT JOIN membership_plans mp ON mp.id=tv.interested_plan_id AND mp.gym_id=tv.gym_id WHERE tv.gym_id=$1 AND tv.status='active' AND tv.whatsapp_opt_in=true AND tv.end_at<=NOW() AND tv.reminder_sent_at IS NULL AND NOT EXISTS(SELECT 1 FROM notification_logs n WHERE n.gym_id=tv.gym_id AND n.reference_id=tv.id AND n.kind='trial_conversion' AND n.status='failed' AND n.sent_at>NOW()-INTERVAL '6 hours')`,[gym.id]);for(const t of trials.rows){try{let payUrl='';if(payCfg&&t.interested_plan_id&&t.plan_price){const paymentId=crypto.randomUUID();const resp=await fetch('https://api.razorpay.com/v1/payment_links',{method:'POST',headers:{Authorization:`Basic ${Buffer.from(`${payCfg.keyId}:${payCfg.keySecret}`).toString('base64')}`,'Content-Type':'application/json'},body:JSON.stringify({amount:Math.round(Number(t.plan_price)*100),currency:'INR',description:`${t.plan_name} gym membership`,customer:{name:t.full_name,contact:t.phone},notify:{sms:false,email:false},reminder_enable:true,reference_id:paymentId,notes:{ironpulse_payment_id:paymentId,ironpulse_gym_id:gym.id},expire_by:Math.floor(Date.now()/1000)+7*86400})});const link=await resp.json();if(resp.ok){payUrl=link.short_url;const payment=(await query(`INSERT INTO payments(id,gym_id,invoice_number,user_id,trial_visitor_id,amount,total_amount,payment_method,status,paid_at,description,entry_type) VALUES($6,$1,$2,NULL,$3,$4,$4,'online','pending',NULL,$5,'payment') RETURNING id`,[gym.id,`INV-${Date.now()}-${Math.random().toString(36).slice(2,5)}`,t.id,t.plan_price,`${t.plan_name} trial conversion`,paymentId])).rows[0];await query('INSERT INTO payment_orders(gym_id,payment_id,provider_order_id,amount_paise) VALUES($1,$2,$3,$4)',[gym.id,payment.id,link.id,Math.round(Number(t.plan_price)*100)]);}}const id=await send(gym.id,cfg,t.phone,cfg.trialTemplate,[t.full_name,gym.name,t.plan_name||'membership',payUrl||'Contact the gym to choose a plan']);await query("UPDATE trial_visitors SET reminder_sent_at=NOW(),status='expired' WHERE id=$1 AND gym_id=$2",[t.id,gym.id]);await query("INSERT INTO notification_logs(gym_id,recipient,kind,reference_id,provider_message_id,status) VALUES($1,$2,'trial_conversion',$3,$4,'sent') ON CONFLICT(gym_id,kind,reference_id) DO UPDATE SET status='sent',provider_message_id=EXCLUDED.provider_message_id,error=NULL,sent_at=NOW()",[gym.id,t.phone,t.id,id]);}catch(e){await query("INSERT INTO notification_logs(gym_id,recipient,kind,reference_id,status,error) VALUES($1,$2,'trial_conversion',$3,'failed',$4) ON CONFLICT(gym_id,kind,reference_id) DO UPDATE SET error=EXCLUDED.error,status='failed'",[gym.id,t.phone,t.id,e.message]);}}
-}catch(e){console.error('Reminder cycle failed for gym',gym.id,e.message);}}}
-let timer;export function startReminderScheduler(){if(timer)return;runReminderCycle().catch(e=>console.error('Initial reminder cycle:',e));timer=setInterval(()=>runReminderCycle().catch(e=>console.error('Reminder cycle:',e)),5*60*1000);timer.unref?.();}
+import { query } from '../config/db.js';
+import { whatsappConfig, sendTemplate, processWhatsappQueue } from '../lib/whatsapp.js';
+
+// Background messaging cycle, runs every minute:
+// 1. Sends due queued messages (payment confirmations, +5 minutes).
+// 2. Membership renewal reminders (default: 1 day before expiry,
+//    in the gym's configured timezone, opted-in members only,
+//    deduplicated per membership via notification_logs).
+// 3. Trial visitor follow-ups after the trial ends (once).
+// Every gym uses its own WhatsApp Business credentials.
+
+async function logResult(gymId, phone, kind, referenceId, status, error = null, providerId = null) {
+  await query(
+    `INSERT INTO notification_logs(gym_id, recipient, kind, reference_id, provider_message_id, status, error)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (gym_id, kind, reference_id)
+     DO UPDATE SET status = EXCLUDED.status, error = EXCLUDED.error,
+                   provider_message_id = EXCLUDED.provider_message_id, sent_at = NOW()`,
+    [gymId, phone, kind, referenceId, providerId, status, error]
+  );
+}
+
+export async function runReminderCycle() {
+  await processWhatsappQueue();
+
+  const gyms = await query("SELECT id, name FROM gyms WHERE status = 'active'");
+  for (const gym of gyms.rows) {
+    try {
+      const cfg = await whatsappConfig(gym.id);
+      if (!cfg) continue;
+      const settings =
+        (await query('SELECT settings FROM gym_settings WHERE gym_id = $1', [gym.id])).rows[0]
+          ?.settings || {};
+      const days = Number(settings.reminder_days_before || 1);
+      const timezone = settings.timezone || 'Asia/Kolkata';
+
+      const expiring = await query(
+        `SELECT ms.id, ms.end_date, u.full_name, u.phone, mp.name AS plan_name
+         FROM member_subscriptions ms
+         JOIN users u ON u.id = ms.user_id AND u.gym_id = ms.gym_id
+         JOIN membership_plans mp ON mp.id = ms.plan_id AND mp.gym_id = ms.gym_id
+         WHERE ms.gym_id = $1
+           AND ms.status = 'active'
+           AND ms.end_date = (NOW() AT TIME ZONE $3)::date + $2::int
+           AND u.phone IS NOT NULL
+           AND u.whatsapp_opt_in = true
+           AND NOT EXISTS (
+             SELECT 1 FROM notification_logs n
+             WHERE n.gym_id = ms.gym_id AND n.reference_id = ms.id
+               AND n.kind = 'membership_renewal'
+               AND (n.status = 'sent' OR n.sent_at > NOW() - INTERVAL '6 hours')
+           )`,
+        [gym.id, days, timezone]
+      );
+
+      for (const x of expiring.rows) {
+        try {
+          const id = await sendTemplate(cfg, x.phone, cfg.renewalTemplate, [
+            x.full_name,
+            x.plan_name,
+            x.end_date,
+            'Please contact your gym to renew',
+          ]);
+          await logResult(gym.id, x.phone, 'membership_renewal', x.id, 'sent', null, id);
+        } catch (e) {
+          await logResult(gym.id, x.phone, 'membership_renewal', x.id, 'failed', e.message);
+        }
+      }
+
+      const trials = await query(
+        `SELECT tv.id, tv.full_name, tv.phone, mp.name AS plan_name
+         FROM trial_visitors tv
+         LEFT JOIN membership_plans mp ON mp.id = tv.interested_plan_id AND mp.gym_id = tv.gym_id
+         WHERE tv.gym_id = $1
+           AND tv.status = 'active'
+           AND tv.whatsapp_opt_in = true
+           AND tv.end_at <= NOW()
+           AND tv.reminder_sent_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM notification_logs n
+             WHERE n.gym_id = tv.gym_id AND n.reference_id = tv.id
+               AND n.kind = 'trial_conversion' AND n.status = 'failed'
+               AND n.sent_at > NOW() - INTERVAL '6 hours'
+           )`,
+        [gym.id]
+      );
+
+      for (const t of trials.rows) {
+        try {
+          const id = await sendTemplate(cfg, t.phone, cfg.trialTemplate, [
+            t.full_name,
+            gym.name,
+            t.plan_name || 'membership',
+            'Contact the gym to choose a plan',
+          ]);
+          await query(
+            "UPDATE trial_visitors SET reminder_sent_at = NOW(), status = 'expired' WHERE id = $1 AND gym_id = $2",
+            [t.id, gym.id]
+          );
+          await logResult(gym.id, t.phone, 'trial_conversion', t.id, 'sent', null, id);
+        } catch (e) {
+          await logResult(gym.id, t.phone, 'trial_conversion', t.id, 'failed', e.message);
+        }
+      }
+    } catch (e) {
+      console.error('Reminder cycle failed for gym', gym.id, e.message);
+    }
+  }
+}
+
+let timer;
+export function startReminderScheduler() {
+  if (timer) return;
+  runReminderCycle().catch((e) => console.error('Initial reminder cycle:', e));
+  timer = setInterval(
+    () => runReminderCycle().catch((e) => console.error('Reminder cycle:', e)),
+    60 * 1000
+  );
+  timer.unref?.();
+}
