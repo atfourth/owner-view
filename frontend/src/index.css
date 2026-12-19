@@ -8,7 +8,8 @@
 @layer base {
   html { scroll-behavior: smooth; }
   body {
-    @apply bg-slate-50 text-slate-900 antialiased;
+    @apply text-slate-900 antialiased;
+    background-color: #f7f6f2;
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     font-feature-settings: "cv02", "cv03", "cv04", "tnum";
     letter-spacing: -0.011em;
@@ -18,11 +19,12 @@
 
 @layer components {
   .card {
-    @apply rounded-xl border border-slate-200/90 bg-white;
-    box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 1px 3px rgb(15 23 42 / 0.03);
+    @apply rounded-xl border bg-white;
+    border-color: #e3e0d5;
+    box-shadow: 0 1px 2px rgb(26 34 29 / 0.04);
   }
   .input-field {
-    @apply w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 transition-shadow duration-150 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/25;
+    @apply w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 transition-shadow duration-150 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20;
   }
   .btn-primary {
     @apply inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-all duration-150 hover:bg-emerald-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
@@ -40,13 +42,13 @@
 /* The original page components used dark palette utility classes.
    Re-map those classes for the unified light UI. */
 .bg-slate-950,.bg-slate-900,.bg-slate-900\/90 { background-color:#fff !important; }
-.bg-slate-800,.bg-slate-800\/70,.bg-slate-800\/40 { background-color:#f8fafc !important; }
-.text-white,.text-slate-100 { color:#0f172a !important; }
-.text-slate-300 { color:#475569 !important; }
-.text-slate-400 { color:#64748b !important; }
-.text-emerald-700,.text-emerald-600 { color:#047857 !important; }
-.border-slate-800,.border-slate-700 { border-color:#e2e8f0 !important; }
-.hover\:bg-slate-800\/70:hover,.hover\:bg-slate-800\/40:hover { background-color:#ecfdf5 !important; }
+.bg-slate-800,.bg-slate-800\/70,.bg-slate-800\/40 { background-color:#f7f6f2 !important; }
+.text-white,.text-slate-100 { color:#1a221d !important; }
+.text-slate-300 { color:#4c584f !important; }
+.text-slate-400 { color:#67736a !important; }
+.text-emerald-700,.text-emerald-600 { color:#174a35 !important; }
+.border-slate-800,.border-slate-700 { border-color:#e3e0d5 !important; }
+.hover\:bg-slate-800\/70:hover,.hover\:bg-slate-800\/40:hover { background-color:#eef5f1 !important; }
 
 /* IronPulse brand loader: pulse line draws itself, then fades. Used only
    for loading states — the permanent header logo never animates. */
@@ -73,7 +75,7 @@
 
 a, button { -webkit-tap-highlight-color: transparent; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-  outline: 2px solid #059669; outline-offset: 2px;
+  outline: 2px solid #1e5c42; outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -81,3 +83,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .page-enter, .modal-enter, .backdrop-enter { animation: none; }
   html { scroll-behavior: auto; }
 }
+
+::selection { background: #dcebe2; color: #0d2c20; }
+/* Refined table headers wherever pages use plain tables */
+thead th { font-weight: 600; letter-spacing: 0.04em; }
+tbody tr { transition: background-color 120ms ease; }
