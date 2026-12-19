@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Plus, Search, RefreshCw, CalendarCheck, Receipt, IndianRupee, Snowflake, Play } from 'lucide-react';
+import { Plus, Search, RefreshCw, Receipt, IndianRupee, Snowflake, Play } from 'lucide-react';
 import { api } from '../api/client';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
@@ -13,8 +13,6 @@ export default function MembersPage() {
 
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [renewMember, setRenewMember] = useState(null);
-  const [attendanceMember,setAttendanceMember]=useState(null);
-  const [attendanceRows,setAttendanceRows]=useState([]);
   const [paymentMember,setPaymentMember]=useState(null);
   const [paymentRows,setPaymentRows]=useState([]);
   const [newMember, setNewMember] = useState({
@@ -100,7 +98,6 @@ export default function MembersPage() {
 
   async function toggleWhatsapp(member){try{await api.updateMember(member.id,{whatsapp_opt_in:!member.whatsapp_opt_in});loadData();}catch(e){setError(e.message);}}
   async function showPayments(member){setPaymentMember(member);try{const r=await api.getMemberPayments(member.id);setPaymentRows(r.payments||[]);}catch(e){setError(e.message);}}
-  async function showAttendance(member){setAttendanceMember(member);try{const r=await api.getMemberAttendance(member.id);setAttendanceRows(r.attendance||[]);}catch(e){setError(e.message);}}
 
   function todayLocal() {
     const d = new Date();
@@ -291,10 +288,6 @@ export default function MembersPage() {
                         <Receipt className="w-3.5 h-3.5" />
                         Payments
                       </button>
-                      <button onClick={() => showAttendance(m)} className="btn-action btn-action-neutral w-full">
-                        <CalendarCheck className="w-3.5 h-3.5" />
-                        Attendance
-                      </button>
                       <button
                         onClick={() => {
                           setRenewMember(m);
@@ -306,12 +299,12 @@ export default function MembersPage() {
                         Assign / Renew
                       </button>
                       {m.status === 'active' ? (
-                        <button onClick={() => handleStatusToggle(m, 'frozen')} className="btn-action btn-action-subtle w-full">
+                        <button onClick={() => handleStatusToggle(m, 'frozen')} className="btn-action btn-action-subtle col-span-2 w-full">
                           <Snowflake className="w-3.5 h-3.5" />
                           Freeze
                         </button>
                       ) : (
-                        <button onClick={() => handleStatusToggle(m, 'active')} className="btn-action btn-action-subtle w-full">
+                        <button onClick={() => handleStatusToggle(m, 'active')} className="btn-action btn-action-subtle col-span-2 w-full">
                           <Play className="w-3.5 h-3.5" />
                           Activate
                         </button>
@@ -339,9 +332,6 @@ export default function MembersPage() {
         </div>
       </div>
 
-      <Modal isOpen={!!attendanceMember} onClose={()=>setAttendanceMember(null)} title={`Attendance — ${attendanceMember?.full_name||''}`}>
-        <div className="space-y-2 max-h-96 overflow-y-auto">{attendanceRows.length?attendanceRows.map(row=><div key={row.id} className="flex items-center justify-between border-b py-3 text-sm"><div><p className="font-medium">{new Date(row.check_in_time).toLocaleDateString()}</p><p className="text-xs text-slate-500">{row.check_in_method?.replace('_',' ')}</p></div><div className="text-right"><p>In: {new Date(row.check_in_time).toLocaleTimeString()}</p><p className="text-xs text-slate-500">Out: {row.check_out_time?new Date(row.check_out_time).toLocaleTimeString():'Still in gym'}</p></div></div>):<p className="py-8 text-center text-sm text-slate-500">No attendance recorded for this member yet.</p>}</div>
-      </Modal>
 
       <Modal isOpen={!!paymentMember} onClose={() => setPaymentMember(null)} title={`Payment history — ${paymentMember?.full_name || ''}`}>
         {paymentMember && (
