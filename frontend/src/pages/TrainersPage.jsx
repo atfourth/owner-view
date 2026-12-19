@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Award, Plus, Mail, Briefcase } from 'lucide-react';
+import { Award, Plus, Mail, Briefcase, Pencil } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import Modal from '../components/Modal';
@@ -8,6 +8,7 @@ export default function TrainersPage() {
   const { isAdmin } = useAuth();
   const [trainers, setTrainers] = useState([]);
   const [isOpen, setIsOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({
     full_name: '',
     email: '',
@@ -27,10 +28,25 @@ export default function TrainersPage() {
     loadTrainers();
   }, []);
 
+  function openEdit(t) {
+    setEditing(t);
+    setForm({
+      full_name: t.full_name || '',
+      email: t.email || '',
+      phone: t.phone || '',
+      specialty: t.specialty || '',
+      certificationsText: (t.certifications || []).join(', '),
+      experience_years: t.experience_years ?? 0,
+      hourly_rate: Number(t.hourly_rate || 0),
+      bio: t.bio || '',
+    });
+    setIsOpen(true);
+  }
+
   async function handleCreate(e) {
     e.preventDefault();
     try {
-      await api.createTrainer({
+      const payload = {
         full_name: form.full_name,
         email: form.email,
         phone: form.phone,
@@ -42,8 +58,11 @@ export default function TrainersPage() {
         experience_years: Number(form.experience_years),
         hourly_rate: Number(form.hourly_rate),
         bio: form.bio,
-      });
+      };
+      if (editing) await api.updateTrainer(editing.id, payload);
+      else await api.createTrainer(payload);
       setIsOpen(false);
+      setEditing(null);
       loadTrainers();
     } catch (err) {
       alert(err.message);
@@ -58,7 +77,7 @@ export default function TrainersPage() {
           <p className="text-sm text-slate-400">Certified instructors, specializations, and class assignments</p>
         </div>
         {isAdmin && (
-          <button onClick={() => setIsOpen(true)} className="btn-primary">
+          <button onClick={() => { setEditing(null); setIsOpen(true); }} className="btn-primary">
             <Plus className="w-4 h-4" />
             Add Trainer
           </button>
@@ -96,6 +115,11 @@ export default function TrainersPage() {
               </span>
             </div>
 
+            {isAdmin && (
+              <button className="btn-secondary w-full" onClick={() => openEdit(t)}>
+                <Pencil className="w-3.5 h-3.5" /> Edit trainer
+              </button>
+            )}
             <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800">
               {(t.certifications || []).map((c) => (
                 <span key={c} className="px-2 py-0.5 text-xs rounded bg-slate-800 text-slate-300">
@@ -107,7 +131,7 @@ export default function TrainersPage() {
         ))}
       </div>
 
-      <Modal isOpen={isOpen} onClose={() => setIsOpen(false)} title="Onboard New Trainer">
+      <Modal isOpen={isOpen} onClose={() => { setIsOpen(false); setEditing(null); }} title={editing ? 'Edit trainer' : 'Onboard New Trainer'}>
         <form onSubmit={handleCreate} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
