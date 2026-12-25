@@ -42,6 +42,26 @@ export async function payForPlan(planCode, gymName) {
   });
 }
 
+// Razorpay AutoPay mandate authorization (recurring). Trial: first charge after 7 days.
+export async function autopayForPlan(planCode, trial, gymName) {
+  const sub = await api.createAutopay({ plan_code: planCode, trial });
+  if (!(await loadRazorpay())) throw new Error('Could not load Razorpay Checkout.');
+  return new Promise((resolve, reject) => {
+    const rzp = new window.Razorpay({
+      key: sub.key_id, subscription_id: sub.subscription_id, name: 'IronPulse',
+      description: trial ? '7-day free trial, then AutoPay' : 'IronPulse AutoPay subscription',
+      handler: async (resp) => {
+        try { resolve(await api.verifyAutopay({ ...resp, trial })); }
+        catch (e) { reject(e); }
+      },
+      modal: { ondismiss: () => reject(new Error('AutoPay authorization cancelled.')) },
+    });
+    rzp.on('payment.failed', (resp) =>
+      reject(new Error(resp.error?.description || 'AutoPay authorization failed.')));
+    rzp.open();
+  });
+}
+
 const fmtDate = (d) => d
   ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
   : '—';
@@ -103,6 +123,7 @@ export default function SubscriptionSection() {
           <p>Status: <strong className="capitalize">{sub.status.replace('_', ' ')}</strong></p>
           {sub.trial_end && <p>Trial: {fmtDate(sub.trial_start)} → {fmtDate(sub.trial_end)}
             {sub.trial_days_left !== null && <> ({sub.trial_days_left} day{sub.trial_days_left === 1 ? '' : 's'} left)</>}</p>}
+          {sub.autopay_status && sub.autopay_status !== 'none' && <p>AutoPay: <strong className="capitalize">{sub.autopay_status}</strong>{sub.billing_plan_code ? ` (${sub.billing_plan_code})` : ''}</p>}
           {sub.current_period_end && <p>Renews / expires: <strong>{fmtDate(sub.current_period_end)}</strong></p>}
         </div>
       ) : <p className="text-sm">No subscription found.</p>}
@@ -129,6 +150,12 @@ export default function SubscriptionSection() {
           </div>
         ))}
       </div>)}
+      {sub?.autopay_status && ['active','authenticated','pending'].includes(sub.autopay_status) && (
+        <button className="text-sm font-semibold text-rose-700" onClick={async () => {
+          if (!window.confirm('Cancel AutoPay? Future automatic payments will stop. Access continues until your current period/trial ends.')) return;
+          try { await api.cancelSubscription(); await load(); } catch (e) { setErr(e.message); }
+        }}>Cancel Subscription</button>
+      )}
       {data.payments?.length > 0 && (
         <div>
           <button className="font-semibold text-emerald-700" onClick={() => setShowHistory(!showHistory)}>
