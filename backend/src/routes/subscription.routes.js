@@ -195,7 +195,7 @@ r.get('/platform/gyms', auth, platformAdmin, async (req, res, next) => {
 r.get('/platform/gyms/:id/payments', auth, platformAdmin, async (req, res, next) => {
   try {
     const q = await query(
-      `SELECT * FROM subscription_payments WHERE gym_id=$1 ORDER BY created_at DESC LIMIT 100`,
+      `SELECT * FROM subscription_payments WHERE gym_id=$1 AND NOT (status='created' AND created_at < NOW() - INTERVAL '1 hour') ORDER BY created_at DESC LIMIT 100`,
       [req.params.id]);
     res.json({ payments: q.rows });
   } catch (e) { next(e); }
