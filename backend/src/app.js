@@ -8,6 +8,7 @@ import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
 import { rateLimit } from './middleware/rateLimit.js';
 
 import saasRoutes from './routes/saas.routes.js';
+import subscriptionRoutes from './routes/subscription.routes.js';
 
 const app = express();
 if (env.nodeEnv === 'production') app.set('trust proxy', 1);
@@ -43,6 +44,7 @@ app.get('/api/health', async (_req, res) => {
 app.use('/api/saas/login', rateLimit({max:10,message:'Too many login attempts. Try again in 15 minutes.'}));
 app.use('/api/saas/register', rateLimit({max:5,message:'Too many registration attempts. Try again later.'}));
 app.use('/api/saas/public', rateLimit({max:10,message:'Too many check-in requests. Please wait before trying again.'}));
+app.use('/api/saas', subscriptionRoutes);
 app.use('/api/saas', saasRoutes);
 // Legacy single-tenant routers are intentionally not mounted; SaaS routes enforce gym scoping.
 
