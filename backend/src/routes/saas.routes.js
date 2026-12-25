@@ -574,9 +574,10 @@ r.post('/register',async(req,res,next)=>{
         [phoneValue(d.phone),g.id]);
       if(dupTrial.rowCount)
         throw Object.assign(new Error('A free trial was already used with this phone number. Please choose a paid plan.'),{status:409});
+      // Trial activates only after AutoPay mandate authorization (verify endpoint).
       await c.query(
-        `INSERT INTO gym_subscriptions(gym_id,plan_code,status,trial_start,trial_end)
-         VALUES($1,'trial','trialing',NOW(),NOW()+INTERVAL '7 days')`,[g.id]);
+        `INSERT INTO gym_subscriptions(gym_id,plan_code,status)
+         VALUES($1,'trial','pending_payment')`,[g.id]);
     }else{
       await c.query(
         `INSERT INTO gym_subscriptions(gym_id,plan_code,status) VALUES($1,$2,'pending_payment')`,

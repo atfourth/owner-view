@@ -5,6 +5,7 @@ import { authenticate, authorize } from '../middleware/auth.js';
 import {
   PLANS, entitlement, getSubscription, activateFromPayment, logEvent,
   razorpayConfigured, razorpayRequest, verifyCheckoutSignature, verifyWebhookSignature,
+  verifySubscriptionSignature, addMonths,
 } from '../lib/subscription.js';
 
 const r = Router();
@@ -28,6 +29,9 @@ function publicSub(row) {
     current_period_start: row.current_period_start,
     current_period_end: row.current_period_end,
     override_until: row.override_until,
+    autopay_status: row.autopay_status || 'none',
+    billing_plan_code: row.billing_plan_code,
+    cancel_at_period_end: row.cancel_at_period_end || false,
   };
 }
 
@@ -122,6 +126,92 @@ r.post('/subscription/verify', auth, admin, async (req, res, next) => {
   finally { c.release(); }
 });
 
+// ---- Razorpay AutoPay (recurring) ----
+// Create/reuse Razorpay plan, create subscription. Trial: start_at = trial end,
+// mandate authorized now, first charge after trial. Paid: starts now.
+r.post('/subscription/autopay', auth, admin, async (req, res, next) => {
+  try {
+    if (!razorpayConfigured())
+      return res.status(503).json({ message: 'Online payments are not configured yet.' });
+    const d = z.object({
+      plan_code: z.enum(['monthly', 'annual']),
+      trial: z.boolean().optional().default(false),
+    }).parse(req.body);
+    const plan = PLANS[d.plan_code];
+    const row = await getSubscription(req.user.gym_id);
+    if (row?.razorpay_subscription_id && ['active', 'authenticated', 'pending'].includes(row.autopay_status))
+      return res.status(409).json({ message: 'AutoPay is already set up for this gym.' });
+    let rzpPlanId = row?.razorpay_plan_id;
+    if (!rzpPlanId || row?.billing_plan_code !== d.plan_code) {
+      const rp = await razorpayRequest('/plans', 'POST', {
+        period: d.plan_code === 'annual' ? 'yearly' : 'monthly', interval: 1,
+        item: { name: `IronPulse ${plan.name}`, amount: plan.price_paise, currency: 'INR' },
+      });
+      rzpPlanId = rp.id;
+    }
+    const startAt = d.trial ? Math.floor((Date.now() + 7 * 86400000) / 1000) : undefined;
+    const sub = await razorpayRequest('/subscriptions', 'POST', {
+      plan_id: rzpPlanId, total_count: d.plan_code === 'annual' ? 10 : 120,
+      customer_notify: 1, ...(startAt ? { start_at: startAt } : {}),
+      notes: { gym_id: req.user.gym_id, plan_code: d.plan_code, purpose: 'ironpulse_subscription' },
+    });
+    await query(`INSERT INTO gym_subscriptions(gym_id,plan_code,status,razorpay_subscription_id,razorpay_plan_id,autopay_status,billing_plan_code)
+      VALUES($1,$2,'pending_payment',$3,$4,'pending',$2)
+      ON CONFLICT (gym_id) DO UPDATE SET razorpay_subscription_id=EXCLUDED.razorpay_subscription_id,
+        razorpay_plan_id=EXCLUDED.razorpay_plan_id, autopay_status='pending',
+        billing_plan_code=EXCLUDED.billing_plan_code, updated_at=NOW()`,
+      [req.user.gym_id, d.plan_code, sub.id, rzpPlanId]);
+    res.status(201).json({ subscription_id: sub.id, key_id: process.env.RAZORPAY_KEY_ID, trial: d.trial });
+  } catch (e) { next(e); }
+});
+
+// Verify mandate authorization server-side; activate trial if requested.
+r.post('/subscription/autopay/verify', auth, admin, async (req, res, next) => {
+  const c = await pool.connect();
+  try {
+    const d = z.object({
+      razorpay_payment_id: z.string().min(4),
+      razorpay_subscription_id: z.string().min(4),
+      razorpay_signature: z.string().min(10),
+      trial: z.boolean().optional().default(false),
+    }).parse(req.body);
+    if (!verifySubscriptionSignature(d.razorpay_payment_id, d.razorpay_subscription_id, d.razorpay_signature))
+      return res.status(400).json({ message: 'AutoPay authorization verification failed.' });
+    const remote = await razorpayRequest(`/subscriptions/${d.razorpay_subscription_id}`);
+    if (!['authenticated', 'active'].includes(remote.status))
+      return res.status(400).json({ message: 'AutoPay mandate is not authorized yet.' });
+    await c.query('BEGIN');
+    const row = (await c.query('SELECT * FROM gym_subscriptions WHERE gym_id=$1 FOR UPDATE', [req.user.gym_id])).rows[0];
+    if (!row || row.razorpay_subscription_id !== d.razorpay_subscription_id) {
+      await c.query('ROLLBACK'); return res.status(404).json({ message: 'Subscription not found.' });
+    }
+    if (d.trial && row.status !== 'trialing') {
+      await c.query(`UPDATE gym_subscriptions SET status='trialing', autopay_status='authenticated',
+        trial_start=NOW(), trial_end=NOW() + INTERVAL '7 days', updated_at=NOW() WHERE gym_id=$1`, [req.user.gym_id]);
+    } else {
+      await c.query(`UPDATE gym_subscriptions SET autopay_status='authenticated', updated_at=NOW() WHERE gym_id=$1`, [req.user.gym_id]);
+    }
+    await logEvent(c, req.user.gym_id, 'autopay_authorized', 'razorpay', { trial: d.trial });
+    await c.query('COMMIT');
+    res.json({ ok: true, trial: d.trial });
+  } catch (e) { await c.query('ROLLBACK').catch(() => {}); next(e); }
+  finally { c.release(); }
+});
+
+// Cancel AutoPay: stops future charges, access preserved to period/trial end.
+r.post('/subscription/cancel', auth, admin, async (req, res, next) => {
+  try {
+    const row = await getSubscription(req.user.gym_id);
+    if (!row?.razorpay_subscription_id)
+      return res.status(409).json({ message: 'No AutoPay subscription to cancel.' });
+    await razorpayRequest(`/subscriptions/${row.razorpay_subscription_id}/cancel`, 'POST',
+      { cancel_at_cycle_end: row.status === 'active' ? 1 : 0 });
+    await query(`UPDATE gym_subscriptions SET autopay_status='cancelled', cancel_at_period_end=true,
+      cancelled_at=NOW(), updated_at=NOW() WHERE gym_id=$1`, [req.user.gym_id]);
+    res.json({ ok: true, access_until: row.current_period_end || row.trial_end });
+  } catch (e) { next(e); }
+});
+
 // Downloadable receipt for a paid subscription payment (own gym only).
 r.get('/subscription/payments/:id/receipt.pdf', auth, async (req, res, next) => {
   try {
@@ -186,6 +276,42 @@ r.post('/subscription/webhook', async (req, res) => {
         await c.query('COMMIT');
       } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; }
       finally { c.release(); }
+    }
+
+    // AutoPay recurring charge: record payment + extend, idempotent by payment id.
+    const subEntity = req.body?.payload?.subscription?.entity;
+    if (event === 'subscription.charged' && entity && subEntity) {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        const row = (await c.query(
+          'SELECT * FROM gym_subscriptions WHERE razorpay_subscription_id=$1 FOR UPDATE',
+          [subEntity.id])).rows[0];
+        if (row && entity.currency === 'INR') {
+          const planCode = row.billing_plan_code || row.plan_code;
+          const ins = await c.query(`INSERT INTO subscription_payments
+            (gym_id,plan_code,amount_paise,currency,status,razorpay_order_id,razorpay_payment_id)
+            VALUES($1,$2,$3,'INR','paid',$4,$5) ON CONFLICT (razorpay_payment_id) DO NOTHING RETURNING id`,
+            [row.gym_id, planCode, entity.amount, entity.order_id || null, entity.id]);
+          if (ins.rowCount) {
+            const base = row.current_period_end && new Date(row.current_period_end) > new Date()
+              ? new Date(row.current_period_end) : new Date();
+            const end = addMonths(base, PLANS[planCode].interval_months);
+            await c.query(`UPDATE gym_subscriptions SET status='active', plan_code=$2,
+              autopay_status='active', current_period_start=COALESCE(current_period_start,$3),
+              current_period_end=$4, updated_at=NOW() WHERE gym_id=$1`,
+              [row.gym_id, planCode, base, end]);
+            await logEvent(c, row.gym_id, 'autopay_charged', 'razorpay_webhook', { payment_id: entity.id });
+          }
+        }
+        await c.query('COMMIT');
+      } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; }
+      finally { c.release(); }
+    }
+    if ((event === 'subscription.cancelled' || event === 'subscription.halted') && subEntity) {
+      await query(`UPDATE gym_subscriptions SET autopay_status=$2, updated_at=NOW()
+        WHERE razorpay_subscription_id=$1`,
+        [subEntity.id, event === 'subscription.cancelled' ? 'cancelled' : 'halted']);
     }
     res.json({ ok: true });
   } catch (e) {
