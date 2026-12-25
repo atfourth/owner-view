@@ -1,2 +1,95 @@
-import React,{useState} from 'react';import{Link,useNavigate}from'react-router-dom';import{AlertCircle}from'lucide-react';import{Brand,BrandLoader}from'../components/Brand';import{useAuth}from'../context/AuthContext';
-export default function RegisterPage(){const{register}=useAuth();const nav=useNavigate();const[form,setForm]=useState({gym_name:'',full_name:'',email:'',phone:'',password:''});const[error,setError]=useState('');const[busy,setBusy]=useState(false);async function submit(e){e.preventDefault();setBusy(true);setError('');try{await register(form);nav('/dashboard');}catch(e){setError(e.message);}finally{setBusy(false);}}return <main className="min-h-screen grid place-items-center bg-slate-50 p-4"><form onSubmit={submit} className="card w-full max-w-lg p-7 space-y-4"><div className="flex justify-center"><Brand size={30} textClassName="text-2xl font-bold tracking-tight text-slate-900"/></div><div className="text-center"><h1 className="text-2xl font-bold text-slate-900">Create your gym workspace</h1><p className="text-sm text-slate-500 mt-1">Your gym gets its own private workspace.</p></div>{error&&<p className="rounded-lg bg-rose-50 text-rose-700 p-3 text-sm flex gap-2"><AlertCircle size={17}/>{error}</p>}<label className="block text-sm font-medium">Gym name<input className="input-field mt-1" required value={form.gym_name} onChange={e=>setForm({...form,gym_name:e.target.value})} placeholder="e.g. Iron House Fitness"/></label><label className="block text-sm font-medium">Owner's full name<input className="input-field mt-1" required value={form.full_name} onChange={e=>setForm({...form,full_name:e.target.value})}/></label><label className="block text-sm font-medium">Email address<input className="input-field mt-1" type="email" required value={form.email} onChange={e=>setForm({...form,email:e.target.value})}/></label><label className="block text-sm font-medium">Mobile number<input className="input-field mt-1" type="tel" required value={form.phone} onChange={e=>setForm({...form,phone:e.target.value})} placeholder="+91..."/></label><label className="block text-sm font-medium">Password (minimum 10 characters)<input className="input-field mt-1" type="password" minLength={10} required value={form.password} onChange={e=>setForm({...form,password:e.target.value})}/></label>{busy&&<div className="flex justify-center py-1"><BrandLoader label="Creating workspace…"/></div>}<button className="btn-primary w-full" disabled={busy}>{busy?'Creating workspace…':'Create gym account'}</button><p className="text-center text-sm text-slate-500">Already registered? <Link className="text-emerald-700 font-semibold" to="/login">Sign in</Link></p></form></main>}
+import React, { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AlertCircle, Check } from 'lucide-react';
+import { Brand, BrandLoader } from '../components/Brand';
+import { useAuth } from '../context/AuthContext';
+import { PLAN_CARDS, payForPlan } from '../components/SubscriptionSection';
+
+export default function RegisterPage() {
+  const { register } = useAuth();
+  const nav = useNavigate();
+  const [plan, setPlan] = useState('trial');
+  const [form, setForm] = useState({ gym_name: '', full_name: '', email: '', phone: '', password: '' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true); setError('');
+    try {
+      await register({ ...form, plan_code: plan });
+      if (plan === 'trial') { nav('/dashboard'); return; }
+      try {
+        await payForPlan(plan, form.gym_name);
+        nav('/dashboard');
+      } catch (payErr) {
+        setError(`${payErr.message} Your account is created — complete payment from Settings, Subscription section.`);
+        setTimeout(() => nav('/settings'), 2500);
+      }
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+
+  const field = (label, key, props = {}) => (
+    <label className="block text-sm font-medium">{label}
+      <input className="input-field mt-1" required value={form[key]}
+        onChange={(e) => setForm({ ...form, [key]: e.target.value })} {...props} />
+    </label>
+  );
+
+  return (
+    <main className="grid min-h-screen place-items-center bg-slate-50 p-4">
+      <form onSubmit={submit} className="card w-full max-w-2xl space-y-4 p-7">
+        <div className="flex justify-center">
+          <Brand size={30} textClassName="text-2xl font-bold tracking-tight text-slate-900" />
+        </div>
+        <div className="text-center">
+          <h1 className="text-2xl font-bold text-slate-900">Create your gym workspace</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Members, plans, payments, trainers and trials — one private workspace for your gym.
+          </p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3" role="radiogroup" aria-label="Choose a plan">
+          {PLAN_CARDS.map((p) => (
+            <button type="button" key={p.code} role="radio" aria-checked={plan === p.code}
+              onClick={() => setPlan(p.code)}
+              className={`rounded-xl border-2 p-4 text-left transition ${
+                plan === p.code ? 'border-emerald-600 bg-emerald-50' : 'border-slate-200 bg-white hover:border-emerald-300'}`}>
+              <span className="flex items-center justify-between font-semibold">
+                {p.name}
+                {plan === p.code && <Check size={17} className="text-emerald-700" />}
+              </span>
+              <span className="mt-1 block text-2xl font-bold">{p.price}</span>
+              <span className="block text-sm text-slate-500">{p.per}</span>
+              <span className="mt-1 block text-xs text-slate-500">{p.note}</span>
+              {p.code === 'trial' && (
+                <span className="mt-2 inline-block rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-semibold text-white">7 days free</span>
+              )}
+            </button>
+          ))}
+        </div>
+        {error && (
+          <p className="flex gap-2 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
+            <AlertCircle size={17} />{error}
+          </p>
+        )}
+        <div className="grid gap-4 sm:grid-cols-2">
+          {field('Gym name', 'gym_name', { placeholder: 'e.g. Iron House Fitness' })}
+          {field("Owner's full name", 'full_name')}
+          {field('Email address', 'email', { type: 'email' })}
+          {field('Mobile number', 'phone', { type: 'tel', placeholder: '+91...' })}
+        </div>
+        {field('Password (minimum 10 characters)', 'password', { type: 'password', minLength: 10 })}
+        {busy && <div className="flex justify-center py-1"><BrandLoader label="Creating workspace…" /></div>}
+        <button className="btn-primary w-full" disabled={busy}>
+          {busy ? 'Creating workspace…'
+            : plan === 'trial' ? 'Start 7-day free trial'
+            : `Create account & pay ${plan === 'annual' ? '₹2,999' : '₹299'}`}
+        </button>
+        <p className="text-center text-sm text-slate-500">
+          Already registered? <Link className="font-semibold text-emerald-700" to="/login">Sign in</Link>
+        </p>
+      </form>
+    </main>
+  );
+}
