@@ -123,3 +123,11 @@ export function verifyWebhookSignature(rawBody, signature) {
 }
 
 export { pool };
+
+// Razorpay subscription (AutoPay) mandate signature: payment_id|subscription_id.
+export function verifySubscriptionSignature(paymentId, subscriptionId, signature) {
+  const expected = crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET || '')
+    .update(`${paymentId}|${subscriptionId}`).digest('hex');
+  return signature && expected.length === signature.length &&
+    crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
+}
