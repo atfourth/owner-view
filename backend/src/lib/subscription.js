@@ -10,7 +10,11 @@ export const PLANS = {
 
 export function addMonths(date, months) {
   const d = new Date(date);
+  const day = d.getDate();
+  d.setDate(1);
   d.setMonth(d.getMonth() + months);
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(day, lastDay));
   return d;
 }
 
@@ -96,7 +100,10 @@ export async function razorpayRequest(path, method = 'GET', body) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(
-    new Error(data?.error?.description || 'Razorpay request failed'), { status: 502 });
+    new Error(res.status === 401
+      ? 'Payment gateway credentials are invalid. Please contact IronPulse support.'
+      : data?.error?.description || 'Payment gateway request failed. Please retry.'),
+    { status: 502 });
   return data;
 }
 
