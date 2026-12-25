@@ -117,9 +117,34 @@ r.post('/subscription/verify', auth, admin, async (req, res, next) => {
       [p.id, d.razorpay_payment_id, JSON.stringify({ status: payment.status, method: payment.method })]);
     const end = await activateFromPayment(c, p);
     await c.query('COMMIT');
-    res.json({ ok: true, current_period_end: end });
+    res.json({ ok: true, plan_code: p.plan_code, amount_paise: p.amount_paise, current_period_end: end });
   } catch (e) { await c.query('ROLLBACK').catch(() => {}); next(e); }
   finally { c.release(); }
+});
+
+// Downloadable receipt for a paid subscription payment (own gym only).
+r.get('/subscription/payments/:id/receipt.pdf', auth, async (req, res, next) => {
+  try {
+    const p = (await query(
+      'SELECT * FROM subscription_payments WHERE id=$1 AND gym_id=$2',
+      [req.params.id, req.user.gym_id])).rows[0];
+    if (!p || p.status !== 'paid') return res.status(404).json({ message: 'Receipt not found.' });
+    const sub = await getSubscription(req.user.gym_id);
+    const { buildReceiptPdf } = await import('../lib/receiptPdf.js');
+    const pdf = buildReceiptPdf({
+      gymName: 'IronPulse', gymContact: 'IronPulse Subscription',
+      receiptNumber: p.razorpay_payment_id || p.id,
+      paymentDate: new Date(p.updated_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }),
+      memberName: req.user.gym_name || 'Gym owner',
+      planName: `IronPulse ${p.plan_code} subscription, valid until ${sub?.current_period_end ? new Date(sub.current_period_end).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : '-'}`,
+      totalAmount: p.amount_paise / 100, previouslyPaid: 0,
+      amountReceived: p.amount_paise / 100, remaining: 0,
+      method: 'Razorpay', reference: p.razorpay_order_id,
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="ironpulse-subscription-receipt.pdf"');
+    res.send(pdf);
+  } catch (e) { next(e); }
 });
 
 // Razorpay webhook: raw-body signature, idempotent by event id.
