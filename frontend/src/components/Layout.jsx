@@ -7,6 +7,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { api } from '../api/client';
 import { Brand } from './Brand';
+import SubscriptionSection from './SubscriptionSection';
 
 // NOTE: this file was previously minified to 2 lines; it was reformatted
 // (behavior unchanged) to swap the lucide Activity icon for the Brand mark.
@@ -15,8 +16,10 @@ export default function Layout() {
   const location = useLocation();
   const [mobile, setMobile] = useState(false);
   const [mods, setMods] = useState(null);
+  const [sub, setSub] = useState(undefined);
 
   useEffect(() => {
+    api.getSubscription().then((d) => setSub(d.subscription)).catch(() => setSub(null));
     api.getModules()
       .then((x) => setMods(Object.fromEntries(x.modules.map((m) => [m.module_key, m.enabled]))))
       .catch(() => setMods({}));
@@ -82,9 +85,27 @@ export default function Layout() {
           </div>
         )}
         <main className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8">
-          <div key={location.pathname} className="page-enter">
-            <Outlet />
-          </div>
+          {sub && sub.status === 'trialing' && (
+            <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              Free trial: <strong>{sub.trial_days_left} day{sub.trial_days_left === 1 ? '' : 's'} left</strong>.
+              Upgrade in Settings to keep access after it ends.
+            </div>
+          )}
+          {sub && !sub.entitled && location.pathname !== '/settings' ? (
+            <div className="space-y-4">
+              <div className="card p-6 text-center">
+                <h1 className="text-xl font-bold">Your IronPulse subscription has expired</h1>
+                <p className="mt-1 text-sm text-slate-500">
+                  Your gym data is safe. Renew below to restore full access.
+                </p>
+              </div>
+              <SubscriptionSection />
+            </div>
+          ) : (
+            <div key={location.pathname} className="page-enter">
+              <Outlet />
+            </div>
+          )}
         </main>
       </div>
     </div>
