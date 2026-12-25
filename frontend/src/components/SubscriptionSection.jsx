@@ -64,6 +64,7 @@ export default function SubscriptionSection() {
   const [busy, setBusy] = useState('');
   const [showRenew, setShowRenew] = useState(false);
   const [success, setSuccess] = useState(null);
+  const [showHistory, setShowHistory] = useState(false);
 
   const load = () => api.getSubscription().then((d) => { setData(d); setErr(''); }).catch((e) => setErr('Could not load subscription. Please refresh.'));
   useEffect(() => { load(); }, []);
@@ -130,7 +131,10 @@ export default function SubscriptionSection() {
       </div>)}
       {data.payments?.length > 0 && (
         <div>
-          <h3 className="mb-2 font-semibold">Payment history</h3>
+          <button className="font-semibold text-emerald-700" onClick={() => setShowHistory(!showHistory)}>
+            Payment History {showHistory ? '↓' : '→'}
+          </button>
+          {showHistory && (<>
           <ul className="divide-y text-sm">
             {data.payments.map((p) => (
               <li key={p.id} className="flex justify-between py-2">
@@ -140,7 +144,7 @@ export default function SubscriptionSection() {
                 </span>
               </li>
             ))}
-          </ul>
+          </ul></>)}
         </div>
       )}
     </section>
