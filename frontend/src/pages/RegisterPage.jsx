@@ -3,12 +3,13 @@ import { Link, useNavigate } from 'react-router-dom';
 import { AlertCircle, Check } from 'lucide-react';
 import { Brand, BrandLoader } from '../components/Brand';
 import { useAuth } from '../context/AuthContext';
-import { PLAN_CARDS, payForPlan } from '../components/SubscriptionSection';
+import { PLAN_CARDS, autopayForPlan } from '../components/SubscriptionSection';
 
 export default function RegisterPage() {
   const { register } = useAuth();
   const nav = useNavigate();
   const [plan, setPlan] = useState('trial');
+  const [billing, setBilling] = useState('monthly');
   const [form, setForm] = useState({ gym_name: '', full_name: '', email: '', phone: '', password: '' });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -17,13 +18,12 @@ export default function RegisterPage() {
     e.preventDefault();
     setBusy(true); setError('');
     try {
-      await register({ ...form, plan_code: plan });
-      if (plan === 'trial') { nav('/dashboard'); return; }
+      await register({ ...form, plan_code: 'trial' });
       try {
-        await payForPlan(plan, form.gym_name);
+        await autopayForPlan(plan === 'trial' ? billing : plan, plan === 'trial', form.gym_name);
         nav('/dashboard');
       } catch (payErr) {
-        setError(`${payErr.message} Your account is created — complete payment from Settings, Subscription section.`);
+        setError(`${payErr.message} Your account is created — authorize AutoPay from Settings to activate.`);
         setTimeout(() => nav('/settings'), 2500);
       }
     } catch (e) { setError(e.message); }
@@ -68,6 +68,25 @@ export default function RegisterPage() {
             </button>
           ))}
         </div>
+        {plan === 'trial' && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm">
+            <p>Start your 7-day free trial today. Your selected subscription will automatically begin after your trial ends. You won't be charged during the trial. Cancel before the trial ends to avoid the first charge.</p>
+            <div className="mt-3 flex gap-3">
+              {['monthly', 'annual'].map((b) => (
+                <button type="button" key={b} onClick={() => setBilling(b)}
+                  className={`rounded-lg border-2 px-4 py-2 font-semibold ${billing === b ? 'border-emerald-600 bg-white' : 'border-slate-200 bg-white'}`}>
+                  {b === 'monthly' ? 'Then ₹299/month' : 'Then ₹2,999/year'}
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-xs text-slate-500">AutoPay authorization is required to start the trial. No charge today.</p>
+          </div>
+        )}
+        {plan !== 'trial' && (
+          <p className="rounded-xl border border-slate-200 p-4 text-sm">
+            AutoPay: {plan === 'annual' ? '₹2,999 will be charged automatically every year' : '₹299 will be charged automatically every month'} until you cancel in Settings.
+          </p>
+        )}
         {error && (
           <p className="flex gap-2 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
             <AlertCircle size={17} />{error}
