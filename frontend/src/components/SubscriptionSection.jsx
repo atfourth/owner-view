@@ -134,17 +134,16 @@ export default function SubscriptionSection() {
           <button className="font-semibold text-emerald-700" onClick={() => setShowHistory(!showHistory)}>
             Payment History {showHistory ? '↓' : '→'}
           </button>
-          {showHistory && (<>
-          <ul className="divide-y text-sm">
-            {data.payments.map((p) => (
-              <li key={p.id} className="flex justify-between py-2">
-                <span className="capitalize">{p.plan_code} · {fmtDate(p.created_at)}</span>
-                <span>₹{(p.amount_paise / 100).toLocaleString('en-IN')} · <span className="capitalize">{p.status}</span>
-                  {p.status === 'paid' && <button className="ml-2 text-emerald-700 underline" onClick={() => downloadSubReceipt(p.id)}>Receipt</button>}
-                </span>
-              </li>
-            ))}
-          </ul></>)}
+          {showHistory && (
+            <ul className="divide-y">
+              {data.payments.filter((p) => p.status === 'paid').map((p) => (
+                <li key={p.id} className="py-2">
+                  <p className="font-semibold">₹{(p.amount_paise / 100).toLocaleString('en-IN')}</p>
+                  <p className="text-slate-500">{new Date(p.updated_at || p.created_at).toLocaleString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })}</p>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
     </section>
