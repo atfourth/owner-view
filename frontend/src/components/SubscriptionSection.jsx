@@ -52,7 +52,7 @@ export default function SubscriptionSection() {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
 
-  const load = () => api.getSubscription().then(setData).catch((e) => setErr(e.message));
+  const load = () => api.getSubscription().then((d) => { setData(d); setErr(''); }).catch((e) => setErr('Could not load subscription. Please refresh.'));
   useEffect(() => { load(); }, []);
 
   async function choose(code) {
@@ -77,7 +77,7 @@ export default function SubscriptionSection() {
       {err && <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{err}</p>}
       {sub ? (
         <div className="grid gap-2 text-sm sm:grid-cols-2">
-          <p>Current plan: <strong className="capitalize">{sub.grandfathered ? 'Legacy (full access)' : sub.plan_code}</strong></p>
+          <p>Current plan: <strong className="capitalize">{sub.current_period_end ? sub.plan_code : sub.grandfathered ? 'Legacy (full access)' : sub.plan_code}</strong></p>
           <p>Status: <strong className="capitalize">{sub.status.replace('_', ' ')}</strong></p>
           {sub.trial_end && <p>Trial: {fmtDate(sub.trial_start)} → {fmtDate(sub.trial_end)}
             {sub.trial_days_left !== null && <> ({sub.trial_days_left} day{sub.trial_days_left === 1 ? '' : 's'} left)</>}</p>}
@@ -97,7 +97,7 @@ export default function SubscriptionSection() {
             <p className="mt-1 text-sm text-slate-500">{p.note}</p>
             <button className="btn-primary mt-3 w-full" disabled={!data.razorpay_configured || busy}
               onClick={() => choose(p.code)}>
-              {busy === p.code ? 'Processing…' : sub?.entitled && !sub?.grandfathered ? `Switch / renew ${p.name}` : `Pay ${p.price}`}
+              {busy === p.code ? 'Processing…' : sub?.current_period_end ? `Renew / switch ${p.name}` : `Pay ${p.price}`}
             </button>
           </div>
         ))}
