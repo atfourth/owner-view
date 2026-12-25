@@ -9,6 +9,7 @@ import {authenticate,authorize} from '../middleware/auth.js';
 import {encrypt,decrypt,hash,safeEqual} from '../lib/security.js';
 import {queuePaymentConfirmation,whatsappConfig} from '../lib/whatsapp.js';
 import {buildReceiptPdf} from '../lib/receiptPdf.js';
+import {requireSubscription,PLANS,logEvent} from '../lib/subscription.js';
 
 const r=Router();
 const auth=authenticate;
@@ -490,14 +491,14 @@ async function reconcilePayment(g,{providerOrderId=null,paymentId=null,paidAmoun
 }
 
 // Enforce owner-selected modules at the API boundary.
-r.use('/members',auth,moduleGate('members'));
-r.use('/plans',auth,moduleGate('memberships'));
-r.use('/attendance',auth,moduleGate('attendance'));
-r.use('/finance',auth,moduleGate('finance'));
-r.use('/trials',auth,moduleGate('trials'));
-r.use('/trainers',auth,moduleGate('trainers'));
-r.use('/classes',auth,moduleGate('classes'));
-r.use('/equipment',auth,moduleGate('equipment'));
+r.use('/members',auth,requireSubscription,moduleGate('members'));
+r.use('/plans',auth,requireSubscription,moduleGate('memberships'));
+r.use('/attendance',auth,requireSubscription,moduleGate('attendance'));
+r.use('/finance',auth,requireSubscription,moduleGate('finance'));
+r.use('/trials',auth,requireSubscription,moduleGate('trials'));
+r.use('/trainers',auth,requireSubscription,moduleGate('trainers'));
+r.use('/classes',auth,requireSubscription,moduleGate('classes'));
+r.use('/equipment',auth,requireSubscription,moduleGate('equipment'));
 
 // Owner registration and login.
 r.post('/register',async(req,res,next)=>{
@@ -507,6 +508,7 @@ r.post('/register',async(req,res,next)=>{
       gym_name:z.string().min(2).max(160),
       full_name:z.string().min(2),
       email:z.string().email(),
+      plan_code:z.enum(['trial','monthly','annual']).optional().default('trial'),
       phone:z.string().min(7).refine(
         v=>phoneValue(v).length>=10,'Enter a valid phone number'
       ),
@@ -564,10 +566,28 @@ r.post('/register',async(req,res,next)=>{
       );
     }
 
+    // SaaS subscription for the new gym (separate from member payments).
+    if(d.plan_code==='trial'){
+      const dupTrial=await c.query(
+        `SELECT 1 FROM users u JOIN gym_subscriptions s ON s.gym_id=u.gym_id
+         WHERE u.role='admin' AND u.phone=$1 AND s.trial_start IS NOT NULL AND u.gym_id<>$2`,
+        [phoneValue(d.phone),g.id]);
+      if(dupTrial.rowCount)
+        throw Object.assign(new Error('A free trial was already used with this phone number. Please choose a paid plan.'),{status:409});
+      await c.query(
+        `INSERT INTO gym_subscriptions(gym_id,plan_code,status,trial_start,trial_end)
+         VALUES($1,'trial','trialing',NOW(),NOW()+INTERVAL '7 days')`,[g.id]);
+    }else{
+      await c.query(
+        `INSERT INTO gym_subscriptions(gym_id,plan_code,status) VALUES($1,$2,'pending_payment')`,
+        [g.id,d.plan_code]);
+    }
+    await logEvent(c,g.id,'registered',email,{plan_code:d.plan_code});
+
     await c.query('COMMIT');
     u.gym_name=g.name;
     u.gym_slug=g.slug;
-    res.status(201).json({token:token(u),user:u,gym:g});
+    res.status(201).json({token:token(u),user:u,gym:g,plan_code:d.plan_code});
   }catch(e){
     await c.query('ROLLBACK').catch(()=>{});
     next(e);
@@ -630,7 +650,7 @@ r.get('/me',auth,async(req,res,next)=>{
 });
 
 // Dashboard.
-r.get('/dashboard/stats',auth,staff,async(req,res,next)=>{
+r.get('/dashboard/stats',auth,requireSubscription,staff,async(req,res,next)=>{
   try{
     const g=gym(req);
 
@@ -798,7 +818,7 @@ r.get('/modules',auth,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.patch('/modules/:key',auth,admin,async(req,res,next)=>{
+r.patch('/modules/:key',auth,requireSubscription,admin,async(req,res,next)=>{
   try{
     const key=req.params.key;
     if(!modules.includes(key))
@@ -837,6 +857,7 @@ r.patch('/settings',auth,admin,async(req,res,next)=>{
     const d=z.object({
       name:z.string().min(2).optional(),
       email:z.string().email().optional(),
+      plan_code:z.enum(['trial','monthly','annual']).optional().default('trial'),
       phone:z.string().min(7).refine(
         v=>phoneValue(v).length>=10,'Enter a valid phone number'
       ).optional(),
@@ -903,7 +924,7 @@ r.patch('/settings',auth,admin,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.get('/backup',auth,admin,async(req,res,next)=>{
+r.get('/backup',auth,requireSubscription,admin,async(req,res,next)=>{
   try{
     const g=gym(req);
     const tables=[
@@ -945,7 +966,7 @@ r.get('/backup',auth,admin,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
-r.post('/reset',auth,admin,async(req,res,next)=>{
+r.post('/reset',auth,requireSubscription,admin,async(req,res,next)=>{
   const c=await pool.connect();
   try{
     if(req.body.confirmation!=='RESET MY GYM DATA')
@@ -1550,7 +1571,7 @@ r.get('/members/:id/attendance',auth,staff,async(req,res,next)=>{
 });
 
 // Payment records and Razorpay checkout.
-const paymentAccess=[auth,moduleGate('payments')];
+const paymentAccess=[auth,requireSubscription,moduleGate('payments')];
 
 // Payment history for one member, including the staff member who recorded it.
 r.get('/members/:id/payments',...paymentAccess,staff,async(req,res,next)=>{
@@ -2568,6 +2589,7 @@ r.post('/trials',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({
       full_name:z.string().min(2),
+      plan_code:z.enum(['trial','monthly','annual']).optional().default('trial'),
       phone:z.string().min(7).refine(
         v=>phoneValue(v).length>=10,'Enter a valid phone number'
       ),
@@ -2620,6 +2642,7 @@ r.post('/trials',auth,staff,async(req,res,next)=>{
 r.post('/public/:slug/otp',async(req,res,next)=>{
   try{
     const d=z.object({
+      plan_code:z.enum(['trial','monthly','annual']).optional().default('trial'),
       phone:z.string().min(7).refine(
         v=>phoneValue(v).length>=10,'Enter a valid phone number'
       )
@@ -2718,6 +2741,7 @@ r.post('/public/:slug/verify-checkin',async(req,res,next)=>{
 
   try{
     const d=z.object({
+      plan_code:z.enum(['trial','monthly','annual']).optional().default('trial'),
       phone:z.string().min(7).refine(
         v=>phoneValue(v).length>=10,'Enter a valid phone number'
       ),
@@ -2856,6 +2880,7 @@ r.post('/trainers',auth,staff,async(req,res,next)=>{
   try{
     const d=z.object({
       full_name:z.string().min(2),
+      plan_code:z.enum(['trial','monthly','annual']).optional().default('trial'),
       phone:z.string().min(7).refine(
         v=>phoneValue(v).length>=10,'Enter a valid phone number'
       ),
