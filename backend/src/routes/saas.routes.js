@@ -523,11 +523,25 @@ r.post('/register',async(req,res,next)=>{
       [email]
     );
 
-    if(exists.rowCount)
+    if(exists.rowCount){
+      // Automatic recovery: pending deletion + same password restores account.
+      const rec=await c.query(
+        `SELECT u.id,u.gym_id,u.full_name,u.email,u.role,u.password_hash,g.name AS gym_name,g.slug AS gym_slug,g.deletion_scheduled_at
+         FROM users u JOIN gyms g ON g.id=u.gym_id
+         WHERE lower(u.email)=lower($1) AND u.role='admin' FOR UPDATE OF g`,[email]);
+      const u=rec.rows[0];
+      if(u?.deletion_scheduled_at && new Date(u.deletion_scheduled_at)>new Date()){
+        if(!(await bcrypt.compare(d.password,u.password_hash)))
+          throw Object.assign(new Error('This email has an account scheduled for deletion. Sign up with the original password to restore it.'),{status:409});
+        await c.query('UPDATE gyms SET deletion_requested_at=NULL,deletion_scheduled_at=NULL WHERE id=$1',[u.gym_id]);
+        await c.query('COMMIT');
+        const {password_hash,...safe}=u; return res.json({token:token(u),user:safe,gym:{id:u.gym_id,name:u.gym_name},restored:true});
+      }
       throw Object.assign(
         new Error('An owner account with this email already exists'),
         {status:409}
       );
+    }
 
     let slug=slugify(d.gym_name);
     const taken=await c.query('SELECT 1 FROM gyms WHERE slug=$1',[slug]);
