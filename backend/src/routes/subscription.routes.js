@@ -46,7 +46,7 @@ r.get('/subscription', auth, async (req, res, next) => {
         [req.user.gym_id]),
     ]);
     res.json({
-      subscription: publicSub(row),
+      subscription: row ? { ...publicSub(row), trial_eligible: !row.trial_start && !row.grandfathered && !payments.rows.some(x=>x.status==='paid') } : null,
       plans: Object.values(PLANS),
       payments: payments.rows,
       razorpay_configured: razorpayConfigured(),
@@ -139,6 +139,11 @@ r.post('/subscription/autopay', auth, admin, async (req, res, next) => {
     }).parse(req.body);
     const plan = PLANS[d.plan_code];
     const row = await getSubscription(req.user.gym_id);
+    if (d.trial) {
+      const paid = await query(`SELECT 1 FROM subscription_payments WHERE gym_id=$1 AND status='paid' LIMIT 1`, [req.user.gym_id]);
+      if (row?.trial_start || row?.grandfathered || paid.rowCount)
+        return res.status(409).json({ message: 'Free trial already used or subscription purchased. Please choose a paid plan.' });
+    }
     if (row?.razorpay_subscription_id && ['active', 'authenticated', 'pending'].includes(row.autopay_status))
       return res.status(409).json({ message: 'AutoPay is already set up for this gym.' });
     let rzpPlanId = row?.razorpay_plan_id;
