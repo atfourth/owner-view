@@ -204,7 +204,7 @@ export default function MembersPage() {
           <h1 className="text-2xl font-bold text-white">Members Directory</h1>
           <p className="text-sm text-slate-400">Manage member profiles, subscriptions, freezes, and renewals</p>
         </div>
-        <button onClick={async () => { try { const d = await api.getSubscription(); if (!d.subscription?.entitled) { nav('/settings'); return; } } catch { nav('/settings'); return; } setIsAddOpen(true); }} className="btn-primary">
+        <button onClick={async () => { try { const d = await api.getSubscription(); if (!d.subscription?.entitled) { nav('/settings#subscription'); return; } } catch { nav('/settings#subscription'); return; } setIsAddOpen(true); }} className="btn-primary">
           <Plus className="w-4 h-4" />
           Register Member
         </button>
