@@ -115,3 +115,47 @@ export function buildTextPdf(title, rows) {
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`;
   return Buffer.from(pdf, 'utf8');
 }
+
+// Tabular PDF: sections = [{title, columns:[{label,x}], rows:[[cell,...]]}]
+export function buildTablePdf(title, subtitle, sections) {
+  const pages = [[]];
+  const push = item => { if (pages[pages.length-1].length >= 40) pages.push([]); pages[pages.length-1].push(item); };
+  for (const sec of sections) {
+    push({type:'section', text:sec.title});
+    push({type:'header', cells:sec.columns});
+    if (!sec.rows.length) push({type:'row', cells:[{text:'No records', x:40}]});
+    for (const row of sec.rows) push({type:'row', cells:row.map((text,i)=>({text:String(text??'-').slice(0,38), x:sec.columns[i].x}))});
+    push({type:'gap'});
+  }
+  const pageObjs = pages.map(page => {
+    const lines = [`BT /F2 17 Tf 40 805 Td (${esc(title)}) Tj ET`,
+      `BT /F1 10 Tf 40 788 Td (${esc(subtitle)}) Tj ET`, '0.85 g 40 780 515 0.7 re f 0 g'];
+    let y = 758;
+    for (const item of page) {
+      if (item.type==='gap') { y -= 10; continue; }
+      if (item.type==='section') { lines.push(`BT /F2 13 Tf 40 ${y} Td (${esc(item.text)}) Tj ET`); y -= 20; continue; }
+      const bold = item.type==='header';
+      for (const c of item.cells) lines.push(`BT /${bold?'F2':'F1'} 9 Tf ${c.x} ${y} Td (${esc(c.text)}) Tj ET`);
+      y -= 15;
+      if (bold) { lines.push(`0.9 g 40 ${y+3} 515 0.5 re f 0 g`); }
+    }
+    return lines.join('\n');
+  });
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>'];
+  const kids = pages.map((_,i)=>`${3+i*2} 0 R`).join(' ');
+  objects.push(`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`);
+  const fontId = 3 + pages.length*2;
+  pageObjs.forEach((content,i)=>{
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${4+i*2} 0 R /Resources << /Font << /F1 ${fontId} 0 R /F2 ${fontId+1} 0 R >> >> >>`);
+    objects.push(`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`);
+  });
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+  let pdf='%PDF-1.4\n'; const offsets=[];
+  objects.forEach((body,i)=>{offsets.push(Buffer.byteLength(pdf)); pdf+=`${i+1} 0 obj\n${body}\nendobj\n`;});
+  const xrefAt=Buffer.byteLength(pdf);
+  pdf+=`xref\n0 ${objects.length+1}\n0000000000 65535 f \n`;
+  for (const off of offsets) pdf+=`${String(off).padStart(10,'0')} 00000 n \n`;
+  pdf+=`trailer\n<< /Size ${objects.length+1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`;
+  return Buffer.from(pdf,'utf8');
+}
