@@ -67,6 +67,31 @@ export async function runReminderCycle() {
         }
       }
 
+      // Membership expiry notification (on expiry date, once).
+      const expired = await query(
+        `SELECT ms.id, ms.end_date, u.full_name, u.phone, mp.name AS plan_name
+         FROM member_subscriptions ms
+         JOIN users u ON u.id = ms.user_id AND u.gym_id = ms.gym_id
+         JOIN membership_plans mp ON mp.id = ms.plan_id AND mp.gym_id = ms.gym_id
+         WHERE ms.gym_id = $1 AND ms.status = 'active'
+           AND ms.end_date = (NOW() AT TIME ZONE $2)::date
+           AND u.phone IS NOT NULL AND u.whatsapp_opt_in = true
+           AND NOT EXISTS (SELECT 1 FROM notification_logs n
+             WHERE n.gym_id = ms.gym_id AND n.reference_id = ms.id
+               AND n.kind = 'membership_expired' AND n.status = 'sent')`,
+        [gym.id, timezone]
+      );
+      for (const x of expired.rows) {
+        try {
+          const id = await sendTemplate(cfg, x.phone, cfg.expiredTemplate || 'membership_expired', [
+            x.full_name, x.plan_name, x.end_date, 'Your membership has ended. Please contact your gym to renew',
+          ]);
+          await logResult(gym.id, x.phone, 'membership_expired', x.id, 'sent', null, id);
+        } catch (e) {
+          await logResult(gym.id, x.phone, 'membership_expired', x.id, 'failed', e.message);
+        }
+      }
+
       const trials = await query(
         `SELECT tv.id, tv.full_name, tv.phone, mp.name AS plan_name
          FROM trial_visitors tv
