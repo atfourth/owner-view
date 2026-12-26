@@ -8,7 +8,7 @@ import {env} from '../config/env.js';
 import {authenticate,authorize} from '../middleware/auth.js';
 import {encrypt,decrypt,hash,safeEqual} from '../lib/security.js';
 import {queuePaymentConfirmation,whatsappConfig} from '../lib/whatsapp.js';
-import {buildReceiptPdf} from '../lib/receiptPdf.js';
+import {buildReceiptPdf,buildTextPdf} from '../lib/receiptPdf.js';
 import {requireSubscription,PLANS,logEvent} from '../lib/subscription.js';
 
 const r=Router();
@@ -1020,11 +1020,21 @@ r.get('/account/export',auth,admin,async(req,res,next)=>{
       query('SELECT plan_code,amount_paise,status,created_at FROM subscription_payments WHERE gym_id=$1',[g]).catch(()=>({rows:[]})),
     ]);
     await query('UPDATE gyms SET last_export_at=NOW() WHERE id=$1',[g]);
-    res.setHeader('Content-Type','application/json');
-    res.setHeader('Content-Disposition','attachment; filename="ironpulse-export.json"');
-    res.send(JSON.stringify({exported_at:new Date().toISOString(),members:members.rows,
-      member_payments:payments.rows,expenses:expenses.rows,trial_visitors:trials.rows,
-      subscription_history:subPayments.rows},null,2));
+    const d=v=>v?new Date(v).toISOString().slice(0,10):'-';
+    const rows=['## Members (name | registered | plan | total | start | end | status)',
+      ...members.rows.map(m=>`${m.full_name} | ${d(m.registered_at)} | ${m.plan||'-'} | Rs. ${m.total_amount||0} | ${d(m.start_date)} | ${d(m.end_date)} | ${m.status||'-'}`),
+      '## Member payments (amount | date | method)',
+      ...payments.rows.map(x=>`Rs. ${x.amount} | ${d(x.paid_at)} | ${x.method||'-'}`),
+      '## Income and expenses',
+      ...expenses.rows.map(x=>`${x.title||x.category||'Expense'} | Rs. ${x.amount} | ${d(x.expense_date||x.created_at)}`),
+      '## Trial visitors',
+      ...trials.rows.map(x=>`${x.full_name||x.name||'-'} | ${x.phone||'-'} | ${d(x.created_at)} | ${x.status||'-'}`),
+      '## Subscription history',
+      ...subPayments.rows.map(x=>`${x.plan_code} | Rs. ${(x.amount_paise||0)/100} | ${x.status} | ${d(x.created_at)}`)];
+    const pdf=buildTextPdf('IronPulse Data Export',rows);
+    res.setHeader('Content-Type','application/pdf');
+    res.setHeader('Content-Disposition','attachment; filename="ironpulse-export.pdf"');
+    res.send(pdf);
   }catch(e){next(e);}
 });
 
