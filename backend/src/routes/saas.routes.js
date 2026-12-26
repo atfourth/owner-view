@@ -1871,6 +1871,45 @@ r.get('/payments/:id/receipt.pdf',...paymentAccess,staff,async(req,res,next)=>{
 
 // Validate the gym's WhatsApp credentials against Meta without sending
 // a message: reads the phone-number node with the stored token.
+
+// Meta Embedded Signup: gym connects its own WhatsApp account.
+// Behind feature flag until Tech Provider/App Review approvals complete.
+r.get('/integrations/whatsapp/status',auth,async(req,res,next)=>{
+  try{
+    const cfg=await integration(gym(req),'whatsapp').catch(()=>null);
+    res.json({connected:!!cfg,phone_number_id:cfg?.phoneNumberId||null,
+      embedded_signup_enabled:process.env.WHATSAPP_EMBEDDED_SIGNUP_ENABLED==='true'});
+  }catch(e){next(e);}
+});
+r.post('/integrations/whatsapp/embedded-signup',auth,admin,async(req,res,next)=>{
+  try{
+    if(process.env.WHATSAPP_EMBEDDED_SIGNUP_ENABLED!=='true')
+      return res.status(503).json({message:'WhatsApp Embedded Signup is not enabled yet. Meta approval is pending.'});
+    const d=z.object({code:z.string().min(10),waba_id:z.string().min(3),phone_number_id:z.string().min(3)}).parse(req.body);
+    const appId=process.env.META_APP_ID, appSecret=process.env.META_APP_SECRET;
+    if(!appId||!appSecret)return res.status(503).json({message:'Meta app is not configured on the server.'});
+    const tok=await (await fetch(`https://graph.facebook.com/v22.0/oauth/access_token?client_id=${appId}&client_secret=${appSecret}&code=${encodeURIComponent(d.code)}`)).json();
+    if(!tok.access_token)return res.status(502).json({message:'Meta authorization failed.'});
+    // Subscribe our app to the gym WABA for webhooks.
+    await fetch(`https://graph.facebook.com/v22.0/${d.waba_id}/subscribed_apps`,{method:'POST',headers:{Authorization:`Bearer ${tok.access_token}`}});
+    const cfg={phoneNumberId:d.phone_number_id,businessAccountId:d.waba_id,accessToken:tok.access_token,
+      apiVersion:'v22.0',language:'en',paymentTemplate:'payment_confirmation',
+      renewalTemplate:'membership_renewal',trialTemplate:'trial_ended',
+      webhookVerifyToken:process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN||'',appSecret};
+    await query(`INSERT INTO gym_integrations(gym_id,provider,config_encrypted,enabled)
+      VALUES($1,'whatsapp',$2,true) ON CONFLICT(gym_id,provider)
+      DO UPDATE SET config_encrypted=EXCLUDED.config_encrypted,enabled=true,updated_at=NOW()`,
+      [gym(req),encrypt(cfg)]);
+    res.json({ok:true,connected:true});
+  }catch(e){next(e);}
+});
+r.post('/integrations/whatsapp/disconnect',auth,admin,async(req,res,next)=>{
+  try{
+    await query("UPDATE gym_integrations SET enabled=false,updated_at=NOW() WHERE gym_id=$1 AND provider='whatsapp'",[gym(req)]);
+    res.json({ok:true,connected:false});
+  }catch(e){next(e);}
+});
+
 r.post('/integrations/whatsapp/validate',auth,admin,async(req,res,next)=>{
   try{
     const cfg=await whatsappConfig(gym(req));
