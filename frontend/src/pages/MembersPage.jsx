@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Search, RefreshCw, Receipt, IndianRupee, Snowflake, Play } from 'lucide-react';
 import { api } from '../api/client';
+import { useNavigate } from 'react-router-dom';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
 
 export default function MembersPage() {
+  const nav = useNavigate();
   const [members, setMembers] = useState([]);
   const [plans, setPlans] = useState([]);
   const [search, setSearch] = useState('');
@@ -202,7 +204,7 @@ export default function MembersPage() {
           <h1 className="text-2xl font-bold text-white">Members Directory</h1>
           <p className="text-sm text-slate-400">Manage member profiles, subscriptions, freezes, and renewals</p>
         </div>
-        <button onClick={() => setIsAddOpen(true)} className="btn-primary">
+        <button onClick={async () => { try { const d = await api.getSubscription(); if (!d.subscription?.entitled) { nav('/settings'); return; } } catch { nav('/settings'); return; } setIsAddOpen(true); }} className="btn-primary">
           <Plus className="w-4 h-4" />
           Register Member
         </button>
