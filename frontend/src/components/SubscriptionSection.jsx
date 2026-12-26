@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 
 export const PLAN_CARDS = [
-  { code: 'trial', name: 'Free Trial', price: '₹0', per: '7 days', note: 'Full access, no card required' },
+  { code: 'trial', name: 'Free Trial', price: '₹0', per: '7 days', note: 'Full access for 7 days. AutoPay authorization required; no charge during trial.' },
   { code: 'monthly', name: 'Monthly', price: '₹299', per: 'per month', note: 'Billed monthly, cancel anytime' },
   { code: 'annual', name: 'Annual', price: '₹2,999', per: 'per year', note: 'Save ₹589 vs 12 monthly payments (₹3,588)' },
 ];
@@ -127,6 +127,16 @@ export default function SubscriptionSection() {
           {sub.current_period_end && <p>Renews / expires: <strong>{fmtDate(sub.current_period_end)}</strong></p>}
         </div>
       ) : <p className="text-sm">No subscription found.</p>}
+      {!sub?.entitled && !sub?.current_period_end && (
+        <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50 p-4">
+          <p className="font-bold">Start your 7-Day Free Trial</p>
+          <p className="mt-1 text-sm">Full access for 7 days. AutoPay authorization is required — no charge during the trial. First charge after 7 days unless you cancel before the trial ends.</p>
+          <div className="mt-3 flex flex-wrap gap-3">
+            <button className="btn-primary" disabled={busy} onClick={async()=>{setBusy('trial');setErr('');try{await autopayForPlan('monthly',true);await load();}catch(e){setErr(e.message)}finally{setBusy('')}}}>Start Free Trial, then ₹299/month</button>
+            <button className="btn-secondary" disabled={busy} onClick={async()=>{setBusy('trial');setErr('');try{await autopayForPlan('annual',true);await load();}catch(e){setErr(e.message)}finally{setBusy('')}}}>Start Free Trial, then ₹2,999/year</button>
+          </div>
+        </div>
+      )}
       {!data.razorpay_configured && (
         <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
           Online payments are not configured yet, so paid plans cannot be purchased right now.
