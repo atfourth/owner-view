@@ -81,3 +81,37 @@ export function buildReceiptPdf(r) {
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`;
   return Buffer.from(pdf, 'utf8');
 }
+
+// Multi-page plain-text PDF (data export).
+export function buildTextPdf(title, rows) {
+  const perPage = 48, pages = [];
+  for (let i = 0; i < rows.length; i += perPage) pages.push(rows.slice(i, i + perPage));
+  if (!pages.length) pages.push([]);
+  const pageObjs = pages.map((page, pi) => {
+    const lines = [`BT /F2 15 Tf 40 800 Td (${esc(title)}) Tj ET`];
+    let y = 772;
+    for (const row of page) {
+      const bold = row.startsWith('## ');
+      lines.push(`BT /${bold ? 'F2' : 'F1'} ${bold ? 12 : 9} Tf 40 ${y} Td (${esc(bold ? row.slice(3) : row)}) Tj ET`);
+      y -= bold ? 20 : 14;
+    }
+    return lines.join('\n');
+  });
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>'];
+  const kids = pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ');
+  objects.push(`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`);
+  const fontId = 3 + pages.length * 2;
+  pageObjs.forEach((content, i) => {
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${4 + i * 2} 0 R /Resources << /Font << /F1 ${fontId} 0 R /F2 ${fontId + 1} 0 R >> >> >>`);
+    objects.push(`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`);
+  });
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+  let pdf = '%PDF-1.4\n'; const offsets = [];
+  objects.forEach((body, i) => { offsets.push(Buffer.byteLength(pdf)); pdf += `${i + 1} 0 obj\n${body}\nendobj\n`; });
+  const xrefAt = Buffer.byteLength(pdf);
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const off of offsets) pdf += `${String(off).padStart(10, '0')} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`;
+  return Buffer.from(pdf, 'utf8');
+}

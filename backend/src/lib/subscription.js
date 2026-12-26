@@ -41,6 +41,9 @@ export async function getSubscription(gymId) {
 // from the JWT, never from the request body.
 export async function requireSubscription(req, res, next) {
   try {
+    const del = await query('SELECT deletion_scheduled_at FROM gyms WHERE id=$1',[req.user.gym_id]).catch(()=>({rows:[]}));
+    if (del.rows[0]?.deletion_scheduled_at)
+      return res.status(403).json({message:'This account is scheduled for deletion. Register again with the same email to restore it.',code:'ACCOUNT_DELETION_PENDING'});
     const row = await getSubscription(req.user.gym_id);
     const ent = entitlement(row);
     if (!ent.entitled) {
