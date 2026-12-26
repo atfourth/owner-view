@@ -127,6 +127,12 @@ export default function SubscriptionSection() {
           {sub.current_period_end && <p>Renews / expires: <strong>{fmtDate(sub.current_period_end)}</strong></p>}
         </div>
       ) : <p className="text-sm">No subscription found.</p>}
+      {sub?.status === 'trialing' && (
+        <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50 p-4">
+          <p className="font-bold">Your free trial has started</p>
+          <p className="mt-1 text-sm">Full access until {fmtDate(sub.trial_end)} ({sub.trial_days_left} day{sub.trial_days_left === 1 ? '' : 's'} left). You will be charged {sub.billing_plan_code === 'annual' ? '₹2,999/year' : '₹299/month'} after the trial ends unless you cancel before then.</p>
+        </div>
+      )}
       {!sub?.entitled && !sub?.current_period_end && sub?.trial_eligible && (
         <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50 p-4">
           <p className="font-bold">Start your 7-Day Free Trial</p>
