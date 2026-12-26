@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Check, Users, Pencil } from 'lucide-react';
-import { api } from '../api/client';
+import { api, requireEntitled } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import Modal from '../components/Modal';
 
@@ -72,7 +72,7 @@ export default function PlansPage() {
           <p className="text-sm text-slate-500">Set your own duration and pricing in INR.</p>
         </div>
         {isAdmin && (
-          <button className="btn-primary" onClick={openCreate}>
+          <button className="btn-primary" onClick={async()=>{if(await requireEntitled())openCreate();}}>
             <Plus size={16} /> New plan
           </button>
         )}

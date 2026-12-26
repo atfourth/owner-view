@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Award, Plus, Mail, Briefcase, Pencil } from 'lucide-react';
-import { api } from '../api/client';
+import { api, requireEntitled } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import Modal from '../components/Modal';
 
@@ -77,7 +77,7 @@ export default function TrainersPage() {
           <p className="text-sm text-slate-400">Certified instructors, specializations, and class assignments</p>
         </div>
         {isAdmin && (
-          <button onClick={() => { setEditing(null); setIsOpen(true); }} className="btn-primary">
+          <button onClick={async () => { if(await requireEntitled()){ setEditing(null); setIsOpen(true); } }} className="btn-primary">
             <Plus className="w-4 h-4" />
             Add Trainer
           </button>
