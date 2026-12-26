@@ -102,7 +102,7 @@ export default function SubscriptionSection() {
   if (!data) return <section className="card p-6"><p className="text-sm text-slate-500">Loading subscription…</p></section>;
   const sub = data.subscription;
   return (
-    <section className="card space-y-4 p-6">
+    <section id="subscription" className="card space-y-4 p-6 scroll-mt-6">
       <div>
         <h2 className="text-lg font-bold">IronPulse Subscription</h2>
         <p className="text-sm text-slate-500">Your gym's plan for using IronPulse. Separate from payments you collect from members.</p>
