@@ -144,7 +144,7 @@ r.post('/subscription/autopay', auth, admin, async (req, res, next) => {
       if (row?.trial_start || row?.grandfathered || paid.rowCount)
         return res.status(409).json({ message: 'Free trial already used or subscription purchased. Please choose a paid plan.' });
     }
-    if (row?.razorpay_subscription_id && ['active', 'authenticated', 'pending'].includes(row.autopay_status))
+    if (row?.razorpay_subscription_id && ['active', 'authenticated'].includes(row.autopay_status))
       return res.status(409).json({ message: 'AutoPay is already set up for this gym.' });
     let rzpPlanId = row?.razorpay_plan_id;
     if (!rzpPlanId || row?.billing_plan_code !== d.plan_code) {
