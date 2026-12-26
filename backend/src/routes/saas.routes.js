@@ -967,6 +967,53 @@ r.get('/backup',auth,requireSubscription,admin,async(req,res,next)=>{
   }catch(e){next(e);}
 });
 
+
+// Account deletion (15-day grace) + data export (once per 15 days, or during deletion).
+r.get('/account/deletion',auth,admin,async(req,res,next)=>{
+  try{const q=await query('SELECT deletion_requested_at,deletion_scheduled_at,last_export_at FROM gyms WHERE id=$1',[gym(req)]);
+  res.json(q.rows[0]||{});}catch(e){next(e);}
+});
+r.post('/account/delete',auth,admin,async(req,res,next)=>{
+  try{
+    const d=z.object({password:z.string().min(1)}).parse(req.body);
+    const u=(await query('SELECT password_hash FROM users WHERE id=$1',[req.user.id])).rows[0];
+    if(!u||!(await bcrypt.compare(d.password,u.password_hash)))
+      return res.status(403).json({message:'Incorrect password.'});
+    const q=await query(`UPDATE gyms SET deletion_requested_at=NOW(),deletion_scheduled_at=NOW()+INTERVAL '15 days' WHERE id=$1 RETURNING deletion_scheduled_at`,[gym(req)]);
+    res.json({ok:true,deletion_scheduled_at:q.rows[0].deletion_scheduled_at});
+  }catch(e){next(e);}
+});
+r.post('/account/delete/cancel',auth,admin,async(req,res,next)=>{
+  try{await query('UPDATE gyms SET deletion_requested_at=NULL,deletion_scheduled_at=NULL WHERE id=$1',[gym(req)]);
+  res.json({ok:true});}catch(e){next(e);}
+});
+r.get('/account/export',auth,admin,async(req,res,next)=>{
+  try{
+    const g=gym(req);
+    const row=(await query('SELECT last_export_at,deletion_requested_at FROM gyms WHERE id=$1',[g])).rows[0];
+    if(row?.last_export_at && !row.deletion_requested_at &&
+       Date.now()-new Date(row.last_export_at).getTime() < 15*86400000){
+      const nextAt=new Date(new Date(row.last_export_at).getTime()+15*86400000);
+      return res.status(429).json({message:`Export available again on ${nextAt.toISOString().slice(0,10)}`,next_export_at:nextAt});
+    }
+    const [members,payments,expenses,trials,subPayments]=await Promise.all([
+      query(`SELECT u.full_name,u.created_at AS registered_at,p.name AS plan,ms.total_amount,ms.start_date,ms.end_date,ms.status
+        FROM users u LEFT JOIN member_subscriptions ms ON ms.user_id=u.id
+        LEFT JOIN membership_plans p ON p.id=ms.plan_id WHERE u.gym_id=$1 AND u.role='member'`,[g]),
+      query(`SELECT amount,paid_at,method,description FROM payments WHERE gym_id=$1 AND entry_type='payment' AND status='paid' ORDER BY paid_at`,[g]).catch(()=>({rows:[]})),
+      query('SELECT * FROM expenses WHERE gym_id=$1',[g]).catch(()=>({rows:[]})),
+      query('SELECT * FROM trial_visitors WHERE gym_id=$1',[g]).catch(()=>({rows:[]})),
+      query('SELECT plan_code,amount_paise,status,created_at FROM subscription_payments WHERE gym_id=$1',[g]).catch(()=>({rows:[]})),
+    ]);
+    await query('UPDATE gyms SET last_export_at=NOW() WHERE id=$1',[g]);
+    res.setHeader('Content-Type','application/json');
+    res.setHeader('Content-Disposition','attachment; filename="ironpulse-export.json"');
+    res.send(JSON.stringify({exported_at:new Date().toISOString(),members:members.rows,
+      member_payments:payments.rows,expenses:expenses.rows,trial_visitors:trials.rows,
+      subscription_history:subPayments.rows},null,2));
+  }catch(e){next(e);}
+});
+
 r.post('/reset',auth,requireSubscription,admin,async(req,res,next)=>{
   const c=await pool.connect();
   try{
