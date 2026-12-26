@@ -15,7 +15,7 @@ export default function Modal({ isOpen, onClose, title, children, footer }) {
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#f7f6f2] p-4">
       <div className="card bg-white flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden shadow-xl">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6 pb-4 pt-5">
           <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
