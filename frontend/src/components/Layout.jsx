@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../api/client';
-import { Brand } from './Brand';
+import { Brand, BrandLoader } from './Brand';
 import SubscriptionSection from './SubscriptionSection';
 
 // NOTE: this file was previously minified to 2 lines; it was reformatted
@@ -91,12 +91,12 @@ export default function Layout() {
               Upgrade in Settings to keep access after it ends.
             </div>
           )}
-          {sub && !sub.entitled && location.pathname !== '/settings' ? (
+          {sub === undefined ? (<div className="grid place-items-center py-20"><BrandLoader label="Checking subscription…" /></div>) : (!sub || !sub.entitled) && location.pathname !== '/settings' ? (
             <div className="space-y-4">
               <div className="card p-6 text-center">
-                <h1 className="text-xl font-bold">Your IronPulse subscription has expired</h1>
+                <h1 className="text-xl font-bold">Start Your Free Trial Today!</h1>
                 <p className="mt-1 text-sm text-slate-500">
-                  Your gym data is safe. Renew below to restore full access.
+                  Experience all IronPulse features free for 7 days, or choose Monthly Rs. 299 / Annual Rs. 2,999 below. Your gym data is safe.
                 </p>
               </div>
               <SubscriptionSection />

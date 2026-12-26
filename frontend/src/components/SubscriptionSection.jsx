@@ -127,7 +127,7 @@ export default function SubscriptionSection() {
           {sub.current_period_end && <p>Renews / expires: <strong>{fmtDate(sub.current_period_end)}</strong></p>}
         </div>
       ) : <p className="text-sm">No subscription found.</p>}
-      {!sub?.entitled && !sub?.current_period_end && (
+      {!sub?.entitled && !sub?.current_period_end && sub?.trial_eligible && (
         <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50 p-4">
           <p className="font-bold">Start your 7-Day Free Trial</p>
           <p className="mt-1 text-sm">Full access for 7 days. AutoPay authorization is required — no charge during the trial. First charge after 7 days unless you cancel before the trial ends.</p>
