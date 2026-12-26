@@ -8,7 +8,7 @@ import {env} from '../config/env.js';
 import {authenticate,authorize} from '../middleware/auth.js';
 import {encrypt,decrypt,hash,safeEqual} from '../lib/security.js';
 import {queuePaymentConfirmation,whatsappConfig} from '../lib/whatsapp.js';
-import {buildReceiptPdf,buildTextPdf} from '../lib/receiptPdf.js';
+import {buildReceiptPdf,buildTablePdf} from '../lib/receiptPdf.js';
 import {requireSubscription,PLANS,logEvent} from '../lib/subscription.js';
 
 const r=Router();
@@ -1020,18 +1020,20 @@ r.get('/account/export',auth,admin,async(req,res,next)=>{
       query('SELECT plan_code,amount_paise,status,created_at FROM subscription_payments WHERE gym_id=$1',[g]).catch(()=>({rows:[]})),
     ]);
     await query('UPDATE gyms SET last_export_at=NOW() WHERE id=$1',[g]);
-    const d=v=>v?new Date(v).toISOString().slice(0,10):'-';
-    const rows=['## Members (name | registered | plan | total | start | end | status)',
-      ...members.rows.map(m=>`${m.full_name} | ${d(m.registered_at)} | ${m.plan||'-'} | Rs. ${m.total_amount||0} | ${d(m.start_date)} | ${d(m.end_date)} | ${m.status||'-'}`),
-      '## Member payments (amount | date | method)',
-      ...payments.rows.map(x=>`Rs. ${x.amount} | ${d(x.paid_at)} | ${x.method||'-'}`),
-      '## Income and expenses',
-      ...expenses.rows.map(x=>`${x.title||x.category||'Expense'} | Rs. ${x.amount} | ${d(x.expense_date||x.created_at)}`),
-      '## Trial visitors',
-      ...trials.rows.map(x=>`${x.full_name||x.name||'-'} | ${x.phone||'-'} | ${d(x.created_at)} | ${x.status||'-'}`),
-      '## Subscription history',
-      ...subPayments.rows.map(x=>`${x.plan_code} | Rs. ${(x.amount_paise||0)/100} | ${x.status} | ${d(x.created_at)}`)];
-    const pdf=buildTextPdf('IronPulse Data Export',rows);
+    const d=v=>v?new Date(v).toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'}):'-';
+    const money=v=>`Rs. ${Number(v||0).toLocaleString('en-IN')}`;
+    const pdf=buildTablePdf('IronPulse Data Export',`Exported on ${d(new Date())}`,[
+      {title:'Members',columns:[{label:'Member Name',x:40},{label:'Registered',x:190},{label:'Plan',x:280},{label:'Total',x:400},{label:'Expiry',x:480}],
+       rows:members.rows.map(m=>[m.full_name,d(m.registered_at),m.plan||'-',money(m.total_amount),d(m.end_date)])},
+      {title:'Member Payments',columns:[{label:'Amount Paid',x:40},{label:'Date',x:190},{label:'Method',x:320}],
+       rows:payments.rows.map(x=>[money(x.amount),d(x.paid_at),x.method||'-'])},
+      {title:'Income and Expenses',columns:[{label:'Item',x:40},{label:'Amount',x:300},{label:'Date',x:430}],
+       rows:expenses.rows.map(x=>[x.title||x.category||'Expense',money(x.amount),d(x.expense_date||x.created_at)])},
+      {title:'Trial Visitors',columns:[{label:'Name',x:40},{label:'Phone',x:220},{label:'Date',x:380},{label:'Status',x:480}],
+       rows:trials.rows.map(x=>[x.full_name||x.name||'-',x.phone||'-',d(x.created_at),x.status||'-'])},
+      {title:'Subscription History',columns:[{label:'Plan',x:40},{label:'Amount Paid',x:220},{label:'Date',x:380}],
+       rows:subPayments.rows.filter(x=>x.status==='paid').map(x=>[x.plan_code==='annual'?'Annual':'Monthly',money((x.amount_paise||0)/100),d(x.created_at)])},
+    ]);
     res.setHeader('Content-Type','application/pdf');
     res.setHeader('Content-Disposition','attachment; filename="ironpulse-export.pdf"');
     res.send(pdf);
