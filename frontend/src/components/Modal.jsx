@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 // Shared modal: header and optional footer stay fixed, body scrolls.
@@ -14,7 +15,7 @@ export default function Modal({ isOpen, onClose, title, children, footer }) {
 
   if (!isOpen) return null;
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/25 p-4">
       <div className="card bg-white border border-slate-200 shadow-2xl flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden shadow-xl">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6 pb-4 pt-5">
@@ -34,5 +35,5 @@ export default function Modal({ isOpen, onClose, title, children, footer }) {
         )}
       </div>
     </div>
-  );
+  , document.body);
 }
