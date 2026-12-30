@@ -430,7 +430,7 @@ async function reconcilePayment(g,{providerOrderId=null,paymentId=null,paidAmoun
           FROM member_subscriptions
           WHERE gym_id=$1 AND user_id=$2 AND plan_id=$3 AND id<>$4
             AND start_date=GREATEST($5::date+1,CURRENT_DATE)
-          ORDER BY sent_at DESC
+          ORDER BY created_at DESC
           LIMIT 1
           FOR UPDATE
         `,[g,row.user_id,o.plan_id,o.id,o.end_date]);
@@ -1342,7 +1342,7 @@ r.get('/members',auth,staff,async(req,res,next)=>{
         SELECT *
         FROM member_subscriptions
         WHERE gym_id=u.gym_id AND user_id=u.id
-        ORDER BY sent_at DESC
+        ORDER BY created_at DESC
         LIMIT 1
       ) ms ON TRUE
       LEFT JOIN membership_plans mp
@@ -1536,7 +1536,7 @@ r.get('/attendance',auth,staff,async(req,res,next)=>{
         SELECT plan_id
         FROM member_subscriptions ms
         WHERE ms.gym_id=a.gym_id AND ms.user_id=a.user_id
-        ORDER BY sent_at DESC
+        ORDER BY created_at DESC
         LIMIT 1
       ) ms ON TRUE
       LEFT JOIN membership_plans mp
@@ -2922,7 +2922,7 @@ r.post('/public/:slug/verify-checkin',async(req,res,next)=>{
       WHERE gym_id=$1 AND phone=$2
         AND consumed_at IS NULL
         AND expires_at>NOW()
-      ORDER BY sent_at DESC
+      ORDER BY created_at DESC
       LIMIT 1
     `,[gymId,phoneValue(d.phone)]);
 
