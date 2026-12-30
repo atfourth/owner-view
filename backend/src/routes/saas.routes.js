@@ -1953,7 +1953,7 @@ r.get('/integrations/whatsapp/status',auth,async(req,res,next)=>{
     res.json({connected:!!cfg,phone_number_id:cfg?.phoneNumberId||null,
       embedded_signup_enabled:process.env.WHATSAPP_EMBEDDED_SIGNUP_ENABLED==='true'});
   }catch(e){next(e);}
-
+});
 r.get('/integrations/whatsapp/pending',auth,async(req,res,next)=>{
   try{
     const {rows}=await query(`SELECT id,recipient,kind,status,payload,created_at FROM notification_logs
@@ -1978,7 +1978,6 @@ function fallbackMessage(x){
   if(x.kind==='trial_ended')return `Hello, your trial has ended. Join us with a membership to continue your fitness journey!`;
   return 'Hello from your gym!';
 }
-});
 r.post('/integrations/whatsapp/embedded-signup',auth,admin,async(req,res,next)=>{
   try{
     if(process.env.WHATSAPP_EMBEDDED_SIGNUP_ENABLED!=='true')
