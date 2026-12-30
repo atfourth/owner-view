@@ -47,7 +47,7 @@ export default function MembersPage() {
       setMembers(mRes.members);
       setPlans(pRes.plans.filter((p) => p.is_active));
     } catch (err) {
-      console.error(err);
+      setError(err.message||'Could not load members. Please retry.'); setMembers([]);
     } finally {
       setLoading(false);
     }
@@ -334,7 +334,7 @@ export default function MembersPage() {
               {!loading && members.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-5 py-8 text-center text-slate-500">
-                    No members match your current filters.
+                    {error ? 'Members could not be loaded. Check connection and refresh.' : 'No members match your current filters.'}
                   </td>
                 </tr>
               )}
