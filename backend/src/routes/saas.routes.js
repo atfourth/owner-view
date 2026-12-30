@@ -1953,6 +1953,31 @@ r.get('/integrations/whatsapp/status',auth,async(req,res,next)=>{
     res.json({connected:!!cfg,phone_number_id:cfg?.phoneNumberId||null,
       embedded_signup_enabled:process.env.WHATSAPP_EMBEDDED_SIGNUP_ENABLED==='true'});
   }catch(e){next(e);}
+
+r.get('/integrations/whatsapp/pending',auth,async(req,res,next)=>{
+  try{
+    const {rows}=await query(`SELECT id,recipient,kind,status,payload,created_at FROM notification_logs
+      WHERE gym_id=$1 AND status IN ('scheduled','failed') ORDER BY created_at DESC LIMIT 50`,[gym(req)]);
+    res.json({pending:rows.map(x=>({id:x.id,phone:x.recipient,kind:x.kind,status:x.status,
+      message:fallbackMessage(x),created_at:x.created_at}))});
+  }catch(e){next(e);}
+});
+r.post('/integrations/whatsapp/pending/:id/mark-sent',auth,admin,async(req,res,next)=>{
+  try{
+    const {rowCount}=await query(`UPDATE notification_logs SET status='sent',error='manual_whatsapp'
+      WHERE id=$1 AND gym_id=$2 AND status IN ('scheduled','failed')`,[req.params.id,gym(req)]);
+    if(!rowCount)return res.status(404).json({message:'Message not found'});
+    res.json({ok:true});
+  }catch(e){next(e);}
+});
+function fallbackMessage(x){
+  const p=x.payload||{};
+  if(x.kind==='payment_confirmation')return `Hello ${p.member_name||''}, payment of Rs. ${p.amount||''} received at ${p.gym_name||'your gym'} via ${p.method||''}. Remaining balance: Rs. ${p.remaining_balance??0}. Thank you!`;
+  if(x.kind==='membership_renewal')return `Hello, your gym membership expires tomorrow. Please renew to continue your workouts.`;
+  if(x.kind==='membership_expired')return `Hello, your gym membership has expired. Please renew to continue your workouts.`;
+  if(x.kind==='trial_ended')return `Hello, your trial has ended. Join us with a membership to continue your fitness journey!`;
+  return 'Hello from your gym!';
+}
 });
 r.post('/integrations/whatsapp/embedded-signup',auth,admin,async(req,res,next)=>{
   try{
