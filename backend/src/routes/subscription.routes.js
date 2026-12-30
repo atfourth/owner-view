@@ -7,6 +7,7 @@ import {
   razorpayConfigured, razorpayRequest, verifyCheckoutSignature, verifyWebhookSignature,
   verifySubscriptionSignature, addMonths,
 } from '../lib/subscription.js';
+import {sendSubscriptionEmail} from '../lib/email.js';
 
 const r = Router();
 const auth = authenticate;
@@ -119,7 +120,7 @@ r.post('/subscription/verify', auth, admin, async (req, res, next) => {
     await c.query(`UPDATE subscription_payments SET status='paid',razorpay_payment_id=$2,
       raw=$3,updated_at=NOW() WHERE id=$1`,
       [p.id, d.razorpay_payment_id, JSON.stringify({ status: payment.status, method: payment.method })]);
-    const end = await activateFromPayment(c, p);
+    const end = await activateFromPayment(c, p); sendSubscriptionEmail(p.gym_id,p).catch(()=>{}); sendSubscriptionEmail(p.gym_id,p).catch(()=>{});
     await c.query('COMMIT');
     res.json({ ok: true, plan_code: p.plan_code, amount_paise: p.amount_paise, current_period_end: end });
   } catch (e) { await c.query('ROLLBACK').catch(() => {}); next(e); }
@@ -269,7 +270,7 @@ r.post('/subscription/webhook', async (req, res) => {
               entity.currency === 'INR') {
             await c.query(`UPDATE subscription_payments SET status='paid',
               razorpay_payment_id=$2,updated_at=NOW() WHERE id=$1`, [p.id, entity.id]);
-            await activateFromPayment(c, p);
+            await activateFromPayment(c, p); sendSubscriptionEmail(p.gym_id,p).catch(()=>{});
           } else if (event === 'payment.failed') {
             await c.query(`UPDATE subscription_payments SET status='failed',
               razorpay_payment_id=$2,failure_reason=$3,updated_at=NOW() WHERE id=$1`,
