@@ -8,6 +8,11 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const onStorage = (e) => { if (e.key === 'ironpulse_token' && window.confirm('Account changed in another tab. Reload to switch safely? Unsaved form data will be lost.')) window.location.reload(); };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+  useEffect(() => {
     const token = localStorage.getItem('ironpulse_token');
     if (!token) {
       setLoading(false);
