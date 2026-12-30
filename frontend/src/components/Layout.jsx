@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, Users, CreditCard, Award,
-  Receipt, Settings, Wallet, UserRoundSearch, Menu, X,
+  Receipt, Settings, Wallet, UserRoundSearch, Menu, X, MessageCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../api/client';
@@ -38,6 +38,7 @@ export default function Layout() {
     ['/payments', 'Payments', Receipt, true, 'payments'],
     ['/trials', 'Trial visitors', UserRoundSearch, isStaffOrAdmin, 'trials'],
     ['/finance', 'Income & expenses', Wallet, isStaffOrAdmin, 'finance'],
+    ['/whatsapp', 'WhatsApp Messages', MessageCircle, true],
     ['/settings', 'Settings', Settings, true],
   ].filter((x) => x[3] && (!x[4] || mods === null || mods[x[4]]));
 
