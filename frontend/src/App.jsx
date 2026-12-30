@@ -17,6 +17,7 @@ import EquipmentPage from './pages/EquipmentPage';
 import SettingsPage from './pages/SettingsPage';
 import TrialsPage from './pages/TrialsPage';
 import FinancePage from './pages/FinancePage';
+import WhatsAppMessagesPage from './pages/WhatsAppMessagesPage';
 
 export default function App() {
   return (
@@ -49,6 +50,7 @@ export default function App() {
             <Route path="/classes" element={<ClassesPage />} />
             <Route path="/trainers" element={<TrainersPage />} />
             <Route path="/payments" element={<PaymentsPage />} />
+            <Route path="/whatsapp" element={<WhatsAppMessagesPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/trials" element={<ProtectedRoute roles={['admin','staff']}><TrialsPage /></ProtectedRoute>} />
             <Route path="/finance" element={<ProtectedRoute roles={['admin','staff']}><FinancePage /></ProtectedRoute>} />
