@@ -19,7 +19,12 @@ export default function Layout() {
   const [sub, setSub] = useState(undefined);
 
   useEffect(() => {
-    api.getSubscription().then((d) => setSub(d.subscription)).catch(() => setSub(null));
+    const loadSub = () => api.getSubscription().then((d) => setSub(d.subscription)).catch(() => setSub(null));
+    loadSub();
+    window.addEventListener('focus', loadSub);
+    return () => window.removeEventListener('focus', loadSub);
+  }, [location.pathname]);
+  useEffect(() => {
     api.getModules()
       .then((x) => setMods(Object.fromEntries(x.modules.map((m) => [m.module_key, m.enabled]))))
       .catch(() => setMods({}));
